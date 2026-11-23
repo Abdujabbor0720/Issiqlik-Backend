@@ -107,7 +107,7 @@ export class TelemetryController {
     const device = await this.devices.findOneVisible(params.id, user);
     return {
       deviceType: device.deviceType,
-      points: await this.service.deviceSeries(device.id, query),
+      points: await this.service.deviceSeries(device, query),
     };
   }
 }

@@ -9,6 +9,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Between, Repository } from 'typeorm';
 import {
   BoilerStatus,
+  DeviceType,
   ProbeKind,
   UserRole,
 } from '../../common/constants/enums';
@@ -1075,59 +1076,138 @@ export class TelemetryService {
   /**
    * QURILMA GRAFIGI — `device_id` bo'yicha (kotyolga ulanmagan modul ham).
    *
-   *   • kotyol moduli: `inlet` va `outlet` chiziqlari. Yakka datchik
-   *     o'lchovi (`probe: inlet|outlet`) O'Z chizig'iga tushadi — ikkinchisi
-   *     bu nuqtada bo'sh (nol emas);
-   *   • xona moduli: `room` (va bo'lsa `humidity`).
+   * Javob shakli IKKALA tur uchun bir xil: `{ t, inlet, outlet, room, humidity }`
+   * (panel grafigi aynan shu nomlarni o'qiydi). Turga tegishli bo'lmagan
+   * chiziqlar — `null`:
+   *   • kotyol moduli: `inlet` / `outlet`; yakka datchik o'lchovi
+   *     (`probe: inlet|outlet`) O'Z chizig'iga tushadi — ikkinchisi bu
+   *     nuqtada bo'sh (nol emas); `room` / `humidity` — `null`;
+   *   • xona moduli: `room` (va `humidity`); `inlet` / `outlet` — `null`.
    *
    * ⚠️ `AVG` NULL larni o'tkazib yuboradi — aynan kerakli xatti-harakat.
    * ⚠️ Ko'rinish chegarasini CHAQIRUVCHI tekshiradi (`findOneVisible`).
    */
   async deviceSeries(
+    device: Pick<Device, 'id' | 'deviceId' | 'deviceType'>,
+    query: TelemetryQueryDto,
+  ): Promise<DeviceSeriesPoint[]> {
+    return device.deviceType === DeviceType.XONA
+      ? this.roomDeviceSeries(device, query)
+      : this.boilerDeviceSeries(device.id, query);
+  }
+
+  /** Kotyol moduli: kirish/chiqish chiziqlari, faqat `telemetry_readings` dan. */
+  private async boilerDeviceSeries(
     deviceUuid: string,
     query: TelemetryQueryDto,
   ): Promise<DeviceSeriesPoint[]> {
     const { from, to } = this.resolveRange(query);
+    /*
+     * ⚠️ Yakka datchik: `probe = 'inlet'` bo'lsa qiymat kirish chizig'iga,
+     * aks holda (outlet yoki ishorasiz eski proshivka) chiqish chizig'iga.
+     * `COALESCE` eski qatorlar uchun: ularda yakka qiymat faqat
+     * `temperature` ustunida turishi mumkin.
+     */
+    const inlet = `COALESCE(reading.inlet_temperature,
+        CASE WHEN reading.probe = 'inlet' THEN reading.temperature END)`;
     const outlet = `COALESCE(reading.outlet_temperature,
         CASE WHEN reading.probe IS DISTINCT FROM 'inlet' THEN reading.temperature END)`;
     const qb = this.readings.createQueryBuilder('reading');
 
     if (query.bucket === 'raw') {
       qb.select('reading.recorded_at', 't')
-        .addSelect('reading.inlet_temperature', 'inlet')
+        .addSelect(inlet, 'inlet')
         .addSelect(outlet, 'outlet')
-        .addSelect('reading.room_temperature', 'room')
-        .addSelect('reading.humidity', 'humidity')
         .addSelect('1', 'count')
         .orderBy('reading.recorded_at', 'ASC');
     } else {
       const unit = query.bucket === 'day' ? 'day' : 'hour';
       qb.select(`date_trunc('${unit}', reading.recorded_at)`, 't')
-        .addSelect('AVG(reading.inlet_temperature)', 'inlet')
+        .addSelect(`AVG(${inlet})`, 'inlet')
         .addSelect(`AVG(${outlet})`, 'outlet')
-        .addSelect('AVG(reading.room_temperature)', 'room')
-        .addSelect('AVG(reading.humidity)', 'humidity')
         .addSelect('COUNT(*)', 'count')
         .groupBy('1')
         .orderBy('1', 'ASC');
     }
     qb.where('reading.device_id = :deviceUuid', { deviceUuid })
       .andWhere('reading.recorded_at BETWEEN :from AND :to', { from, to })
+      // ⚠️ Suv harorati yo'q qator (masalan faqat `rooms[]`) — bo'sh nuqta bo'lardi.
+      .andWhere(
+        '(reading.inlet_temperature IS NOT NULL OR reading.outlet_temperature IS NOT NULL OR reading.temperature IS NOT NULL)',
+      )
       .limit(query.limit);
 
     const rows = await qb.getRawMany<Record<string, unknown>>();
-    const num = (value: unknown): number | null =>
-      value === null || value === undefined
-        ? null
-        : Math.round(Number(value) * 100) / 100;
-    return rows.map((row) => ({
-      t: new Date(row.t as string).toISOString(),
-      inlet: num(row.inlet),
-      outlet: num(row.outlet),
-      room: num(row.room),
-      humidity: num(row.humidity),
-      count: Number(row.count ?? 0),
-    }));
+    return rows.map((row) =>
+      toDevicePoint(row, { inlet: row.inlet, outlet: row.outlet }),
+    );
+  }
+
+  /**
+   * XONA MODULI: xona harorati (va namlik) — IKKI manbadan, takrorsiz.
+   *
+   * ⚠️⚠️ NIMA UCHUN IKKI MANBA (2026-11-23 nosozligi). 17–19-noyabrdagi
+   * kod xona o'lchovini `telemetry_readings` ga YOZMAGAN — faqat
+   * `rooms` / `room_readings` ga (kotyolga ulangan modulda). Natijada
+   * `esp32-0070077c641c` da `readingsCount = 102`, «Xonalar» tarixida
+   * nuqtalar bor, qurilma grafigi esa `points: []` edi. Hozirgi kod ikkala
+   * joyga yozadi; eski davr esa faqat `room_readings` da qoladi.
+   *
+   *   • `telemetry_readings` — har signal (`room_temperature`, `humidity`);
+   *   • `room_readings` — siyraklashtirilgan tarix (`room_sample_minutes`,
+   *     sukut 10 daqiqa), xona kaliti = `normalizeRoomKey(device_id)`.
+   *
+   * Bir xil vaqtdagi nuqta ikkala jadvalda bo'lsa (hozirgi kod ikkalasiga
+   * AYNI `recorded_at` bilan yozadi) — `telemetry_readings` dagisi olinadi:
+   * aks holda soatlik o'rtachada o'sha nuqtalar ikki marta sanalardi.
+   *
+   * ⚠️ Xona kaliti kotyol bo'yicha emas, faqat `sensor_key` bo'yicha
+   * qidiriladi: modul boshqa binoga ko'chirilgan bo'lsa ham tarix yo'qolmaydi
+   * (`device_id` yagona, demak kalit ham boshqa qurilmaga tegishli emas).
+   */
+  private async roomDeviceSeries(
+    device: Pick<Device, 'id' | 'deviceId'>,
+    query: TelemetryQueryDto,
+  ): Promise<DeviceSeriesPoint[]> {
+    const { from, to } = this.resolveRange(query);
+    const roomKey = normalizeRoomKey(device.deviceId);
+    const unit = query.bucket === 'day' ? 'day' : 'hour';
+
+    const merged = `
+      WITH tr AS (
+        SELECT r.recorded_at AS t, r.room_temperature AS room, r.humidity AS humidity
+          FROM telemetry_readings r
+         WHERE r.device_id = $1
+           AND r.recorded_at BETWEEN $2 AND $3
+           AND (r.room_temperature IS NOT NULL OR r.humidity IS NOT NULL)
+      ),
+      rr AS (
+        SELECT rr.recorded_at AS t, rr.temperature AS room, NULL::numeric AS humidity
+          FROM room_readings rr
+          JOIN rooms rm ON rm.id = rr.room_id
+         WHERE $4::varchar IS NOT NULL
+           AND rm.sensor_key = $4::varchar
+           AND rr.recorded_at BETWEEN $2 AND $3
+           AND NOT EXISTS (SELECT 1 FROM tr WHERE tr.t = rr.recorded_at)
+      ),
+      u AS (SELECT t, room, humidity FROM tr UNION ALL SELECT t, room, humidity FROM rr)`;
+
+    const sql =
+      query.bucket === 'raw'
+        ? `${merged}
+           SELECT t, room, humidity, 1 AS count FROM u ORDER BY t ASC LIMIT $5`
+        : `${merged}
+           SELECT date_trunc('${unit}', t) AS t, AVG(room) AS room,
+                  AVG(humidity) AS humidity, COUNT(*) AS count
+             FROM u GROUP BY 1 ORDER BY 1 ASC LIMIT $5`;
+
+    const rows: Array<Record<string, unknown>> = await this.readings.query(
+      sql,
+      [device.id, from, to, roomKey, query.limit],
+    );
+    return rows.map((row) =>
+      toDevicePoint(row, { room: row.room, humidity: row.humidity }),
+    );
   }
 
   /**
@@ -1231,4 +1311,29 @@ export class TelemetryService {
       inletAvg: num(row.inletAvg),
     };
   }
+}
+
+/** Raqam yoki `null`, 2 xonagacha yaxlitlangan (`numeric` satr bo'lib keladi). */
+function roundOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : null;
+}
+
+/**
+ * Qurilma grafigi nuqtasi — turga tegishli bo'lmagan chiziqlar `null`.
+ * `t` — kotyol seriyasi bilan AYNI format (ISO 8601, UTC).
+ */
+function toDevicePoint(
+  row: Record<string, unknown>,
+  lines: Partial<Record<'inlet' | 'outlet' | 'room' | 'humidity', unknown>>,
+): DeviceSeriesPoint {
+  return {
+    t: new Date(row.t as string).toISOString(),
+    inlet: roundOrNull(lines.inlet),
+    outlet: roundOrNull(lines.outlet),
+    room: roundOrNull(lines.room),
+    humidity: roundOrNull(lines.humidity),
+    count: Number(row.count ?? 0),
+  };
 }
