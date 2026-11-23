@@ -2,6 +2,7 @@ import {
   ForbiddenException,
   Injectable,
   Logger,
+  type OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -13,7 +14,7 @@ import { PendingDevice } from '../../database/entities/pending-device.entity';
 import { isUniqueViolation } from '../../helpers/db-errors.helper';
 import { decideDeviceType } from '../../helpers/device-profile.helper';
 import { AuditService } from '../audit/audit.service';
-import { DeviceKeyService } from './device-key.service';
+import { DeviceKeyService, isValidDeviceApiKey } from './device-key.service';
 import { DeviceRateLimiter } from './device-rate-limiter.service';
 
 export type TokenKind = 'personal' | 'shared';
@@ -113,7 +114,7 @@ const TYPE_WARN_INTERVAL_MS = 30 * 60_000;
  * paneliga istalgancha soxta qurilma qo'sha olardi.
  */
 @Injectable()
-export class DeviceAuthService {
+export class DeviceAuthService implements OnModuleInit {
   private readonly logger = new Logger(DeviceAuthService.name);
   private readonly typeWarnedAt = new Map<string, number>();
 
@@ -126,6 +127,22 @@ export class DeviceAuthService {
     private readonly audit: AuditService,
     private readonly rateLimiter: DeviceRateLimiter,
   ) {}
+
+  /**
+   * ⚠️ Umumiy token proshivkaga kompilyatsiyada yoziladi va qurilma uni
+   * `[A-Za-z0-9_-]{16,128}` dan boshqa ko'rinishda qabul qilmaydi. Mos
+   * kelmasa — faqat OGOHLANTIRISH: ishga tushishni to'xtatish ishlab
+   * turgan parkni uzib qo'yishi mumkin edi.
+   */
+  onModuleInit(): void {
+    const shared = this.sharedToken();
+    if (shared && !isValidDeviceApiKey(shared)) {
+      this.logger.warn(
+        'DEVICE_SHARED_TOKEN proshivka formatiga mos emas ' +
+          '(16–128 belgi, [A-Za-z0-9_-]) — yangi .bin ga shunday token yozilmasin',
+      );
+    }
+  }
 
   async authenticate(
     deviceId: string | null | undefined,

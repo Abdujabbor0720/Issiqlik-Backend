@@ -17,6 +17,10 @@ import {
 import { DeviceType } from '../../../common/constants/enums';
 import { PaginationDto } from '../../../common/dto/pagination.dto';
 import { toOptionalBoolean, trim } from '../../../common/dto/transforms';
+import {
+  DEVICE_API_KEY_MESSAGE,
+  DEVICE_API_KEY_PATTERN,
+} from '../device-key.service';
 
 export class CreateDeviceDto {
   @ApiProperty({
@@ -79,11 +83,13 @@ export class CreateDeviceDto {
   @ApiPropertyOptional({
     description:
       'Mavjud kalit (proshivkada allaqachon yozilgan bo‘lsa). ' +
-      'Bo‘sh qoldirilsa — tizim yangi kalit generatsiya qiladi.',
+      'Bo‘sh qoldirilsa — tizim yangi kalit generatsiya qiladi. ' +
+      'Format: 16–128 belgi, [A-Za-z0-9_-].',
+    pattern: DEVICE_API_KEY_PATTERN.source,
   })
   @Transform(trim)
   @IsString()
-  @MaxLength(128)
+  @Matches(DEVICE_API_KEY_PATTERN, { message: DEVICE_API_KEY_MESSAGE })
   @IsOptional()
   apiKey?: string;
 
@@ -225,11 +231,13 @@ export class RegisterPendingDto {
 
   @ApiPropertyOptional({
     description:
-      'Qurilma kaliti. Berilmasa — qurilma so‘nggi so‘rovda yuborgan token qabul qilinadi',
+      'Qurilma kaliti. Berilmasa — qurilma so‘nggi so‘rovda yuborgan token qabul qilinadi. ' +
+      'Format: 16–128 belgi, [A-Za-z0-9_-].',
+    pattern: DEVICE_API_KEY_PATTERN.source,
   })
   @Transform(trim)
   @IsString()
-  @MaxLength(128)
+  @Matches(DEVICE_API_KEY_PATTERN, { message: DEVICE_API_KEY_MESSAGE })
   @IsOptional()
   apiKey?: string;
 

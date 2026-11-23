@@ -33,7 +33,11 @@ import { assertDistrictAccess } from '../../helpers/scope.helper';
 import { AuditService } from '../audit/audit.service';
 import { DistrictDirectoryService } from '../geo/district-directory.service';
 import { ObjectTypeDirectoryService } from '../geo/object-type-directory.service';
-import { DeviceKeyService } from './device-key.service';
+import {
+  DEVICE_API_KEY_MESSAGE,
+  DeviceKeyService,
+  isValidDeviceApiKey,
+} from './device-key.service';
 import { PendingDevicesService } from './pending-devices.service';
 import type {
   ConfirmLocationDto,
@@ -334,6 +338,10 @@ export class DevicesService {
     }
 
     const personalKey = dto.apiKey?.trim();
+    // ⚠️ DTO ham tekshiradi; bu — boshqa chaqiruvchilar uchun ikkinchi qavat.
+    if (personalKey && !isValidDeviceApiKey(personalKey)) {
+      throw new BadRequestException(DEVICE_API_KEY_MESSAGE);
+    }
     const apiKey = personalKey || this.keys.generate();
 
     const device = this.repo.create({
@@ -757,6 +765,9 @@ export class DevicesService {
 
     if (dto.apiKey?.trim()) {
       apiKey = dto.apiKey.trim();
+      if (!isValidDeviceApiKey(apiKey)) {
+        throw new BadRequestException(DEVICE_API_KEY_MESSAGE);
+      }
       device.apiKeyHash = this.keys.hash(apiKey);
       device.apiKeyPreview = this.keys.preview(apiKey);
       tokenSource = 'provided';
