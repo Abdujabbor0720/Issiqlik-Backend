@@ -11,7 +11,6 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -26,13 +25,13 @@ import {
 } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
 import { IdParamDto } from '../../common/dto/id-param.dto';
-import { OTA_PARTITION_MAX_BYTES } from '../../database/entities/firmware.entities';
 import {
   CreateRolloutDto,
   UpdateRolloutLimitDto,
   UpdateRolloutStatusDto,
   UploadFirmwareDto,
 } from './dto/firmware.dto';
+import { FirmwareFileInterceptor } from './firmware-upload.interceptor';
 import { FirmwareService } from './firmware.service';
 
 /**
@@ -69,18 +68,15 @@ export class FirmwareController {
    * Vaqtincha fayl ishlatilsa, u xato holatlarda diskda qolib
    * ketardi va uni tozalaydigan hech narsa bo'lmasdi.
    *
-   * ⚠️ `limits.fileSize` — IKKINCHI himoya qavati. Servis ham
-   * tekshiradi, lekin bu yerda chegara TARMOQ darajasida ishlaydi:
-   * 500 MB lik fayl yuborilsa, u butunlay qabul qilinmasdan to'xtaydi
-   * va serverning xotirasi to'lmaydi.
+   * ⚠️ `limits.fileSize` = OTA bo'limi (1 966 080) — IKKINCHI himoya
+   * qavati. Servis ham tekshiradi, lekin bu yerda chegara TARMOQ
+   * darajasida ishlaydi: 500 MB lik fayl yuborilsa, u butunlay qabul
+   * qilinmasdan to'xtaydi va javob — JSON 413 «Fayl OTA bo‘limidan
+   * katta» (`FirmwareFileInterceptor`).
    */
   @Post('releases')
   @RequirePermissions(PERMISSIONS.FIRMWARE_UPLOAD)
-  @UseInterceptors(
-    FileInterceptor('file', {
-      limits: { fileSize: OTA_PARTITION_MAX_BYTES, files: 1 },
-    }),
-  )
+  @UseInterceptors(FirmwareFileInterceptor())
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
@@ -128,11 +124,7 @@ export class FirmwareController {
   @Post('releases/inspect')
   @RequirePermissions(PERMISSIONS.FIRMWARE_UPLOAD)
   @HttpCode(HttpStatus.OK)
-  @UseInterceptors(
-    FileInterceptor('file', {
-      limits: { fileSize: OTA_PARTITION_MAX_BYTES, files: 1 },
-    }),
-  )
+  @UseInterceptors(FirmwareFileInterceptor())
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: '.bin faylini tekshirish (saqlanmaydi)' })
   inspect(

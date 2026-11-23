@@ -33,6 +33,7 @@ import {
   type FirmwareInspection,
 } from '../../helpers/firmware-marker.helper';
 import type { CreateRolloutDto } from './dto/firmware.dto';
+import { firmwareTooLarge } from './firmware-upload.interceptor';
 import { applyRolloutTarget } from './rollout-target';
 
 /**
@@ -138,11 +139,9 @@ export class FirmwareService {
     }
 
     // ─── 3. OTA bo'limiga sig'adimi ───
+    // ⚠️ Interseptor bilan AYNI javob (413 + JSON) — qaysi qavat ushlasa ham.
     if (buffer.length > OTA_PARTITION_MAX_BYTES) {
-      throw new BadRequestException(
-        `Fayl juda katta: ${buffer.length} bayt, ` +
-          `OTA bo‘limi esa ${OTA_PARTITION_MAX_BYTES} bayt`,
-      );
+      throw firmwareTooLarge(buffer.length);
     }
 
     // ─── 4–5. Versiya belgisi (ANDIJON ustun) va MODUL TURI ───
@@ -278,7 +277,7 @@ export class FirmwareService {
       error: !isEsp32Image
         ? 'Bu ESP32 proshivkasi emas: fayl 0xE9 bayti bilan boshlanishi kerak'
         : !fitsPartition
-          ? `Fayl juda katta: ${buffer.length} bayt (chegara ${OTA_PARTITION_MAX_BYTES})`
+          ? `Fayl OTA bo‘limidan katta: ${buffer.length} bayt (chegara ${OTA_PARTITION_MAX_BYTES})`
           : inspected.error,
       size: buffer.length,
       sha256: createHash('sha256').update(buffer).digest('hex'),
