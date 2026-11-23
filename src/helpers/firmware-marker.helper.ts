@@ -17,8 +17,50 @@ import { DeviceType } from '../common/constants/enums';
 
 export const PRIMARY_MARKER_PREFIX = 'ANDIJON';
 
-/** `ANDIJON_FW_VERSION=2.1.0;`, `XONOBOD_FW_VERSION=2.0.0;`, … */
-const VERSION_MARK = /([A-Z]+)_FW_VERSION=(\d{1,4}\.\d{1,4}\.\d{1,4});/g;
+/**
+ * `ANDIJON_FW_VERSION=2.1.0;`, `XONOBOD_FW_VERSION=2.0.0;`, …
+ *
+ * ⚠️⚠️ REGEX BILAN `([A-Z]+)_FW_VERSION=` QIDIRILMAYDI (2026-11-23).
+ * Butun `.bin` (≤ 1.9 MB) ustida bunday ifoda uzun bosh harflar
+ * ketma-ketligida KVADRATIK ishlaydi: har boshlang'ich nuqtada `[A-Z]+`
+ * qatorni oxirigacha yutib, keyin orqaga qaytadi. O'lchangan: 40 000
+ * belgi — 1 s, ya'ni 1.18 MB lik shunday fayl ~15 daqiqa Node event
+ * loop'ini BLOKLARDI — shu vaqt ichida telemetriya ham, OTA ham to'xtaydi.
+ * Endi: aniq satr (`_FW_VERSION=`) `indexOf` bilan, prefiks — orqaga
+ * cheklangan yurish bilan. Natija avvalgidek, vaqt — chiziqli.
+ */
+const VERSION_TOKEN = '_FW_VERSION=';
+/** Prefiks uzunligi chegarasi (`ANDIJON`, `XONOBOD`, `XONA` — 4–7 harf). */
+const PREFIX_MAX_LEN = 32;
+const VERSION_TAIL = /^(\d{1,4}\.\d{1,4}\.\d{1,4});/;
+
+function isUpperAscii(code: number): boolean {
+  return code >= 65 && code <= 90;
+}
+
+function* versionMarks(
+  text: string,
+): Generator<{ prefix: string; version: string }> {
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(VERSION_TOKEN, from);
+    if (at === -1) return;
+    from = at + VERSION_TOKEN.length;
+
+    let start = at;
+    while (
+      start > 0 &&
+      at - start < PREFIX_MAX_LEN &&
+      isUpperAscii(text.charCodeAt(start - 1))
+    ) {
+      start -= 1;
+    }
+    if (start === at) continue;
+
+    const tail = VERSION_TAIL.exec(text.slice(from, from + 16));
+    if (tail) yield { prefix: text.slice(start, at), version: tail[1] };
+  }
+}
 
 /** `ANDIJON_FW_MODULE=kotyol;` — qiymatni keyin tekshiramiz (noma'lum so'z = xato). */
 const MODULE_MARK = /ANDIJON_FW_MODULE=([A-Za-z0-9_-]{1,16});/g;
@@ -45,8 +87,7 @@ export function readFirmwareMarkers(buffer: Buffer): FirmwareMarkers {
   //    buzuq ketma-ketliklar belgini «yutib», belgi topilmay qolardi.
   const text = buffer.toString('latin1');
   const versions = new Map<string, { prefix: string; version: string }>();
-  for (const match of text.matchAll(VERSION_MARK)) {
-    const item = { prefix: match[1], version: match[2] };
+  for (const item of versionMarks(text)) {
     versions.set(`${item.prefix}=${item.version}`, item);
   }
   const modules = new Set<string>();

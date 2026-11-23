@@ -17,6 +17,37 @@ function fakeBin(...marks: string[]): Buffer {
 }
 
 describe('readFirmwareMarkers', () => {
+  /*
+   * ⚠️⚠️ 2026-11-23 REGRESSIYASI: `([A-Z]+)_FW_VERSION=` regex'i uzun bosh
+   * harflar ketma-ketligida kvadratik edi — OTA bo'limi hajmidagi shunday
+   * fayl Node event loop'ini ~15 daqiqa bloklab, butun API'ni (telemetriya,
+   * OTA) to'xtatardi.
+   */
+  it('1.9 MB patologik fayl (faqat bosh harflar) — chiziqli vaqtda', () => {
+    const buffer = Buffer.alloc(1_966_080, 0x5a); // 'Z'
+    buffer[0] = 0xe9;
+    Buffer.from('_FW_VERSION=2.1.0;\0ANDIJON_FW_MODULE=kotyol;', 'latin1').copy(
+      buffer,
+      1_000_000,
+    );
+    const started = Date.now();
+    const markers = readFirmwareMarkers(buffer);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    // Prefiks cheklangan (32 harf) — mavjud ko'rinish saqlanadi.
+    expect(markers.versions).toEqual([
+      { prefix: 'Z'.repeat(32), version: '2.1.0' },
+    ]);
+    expect(markers.modules).toEqual(['kotyol']);
+  });
+
+  it('prefiksi yo‘q yoki versiyasi buzuq belgi e‘tiborsiz', () => {
+    expect(
+      readFirmwareMarkers(
+        fakeBin('_FW_VERSION=2.1.0;', 'ANDIJON_FW_VERSION=2.x;'),
+      ).versions,
+    ).toEqual([]);
+  });
+
   it('ANDIJON versiya va modul belgisini topadi', () => {
     const markers = readFirmwareMarkers(
       fakeBin('ANDIJON_FW_VERSION=2.1.0;', 'ANDIJON_FW_MODULE=kotyol;'),
