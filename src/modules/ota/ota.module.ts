@@ -8,7 +8,6 @@ import {
   OtaEvent,
 } from '../../database/entities/firmware.entities';
 import { DevicesModule } from '../devices/devices.module';
-import { TelemetryModule } from '../telemetry/telemetry.module';
 import { FirmwareController } from './firmware.controller';
 import { FirmwareService } from './firmware.service';
 import { OtaController } from './ota.controller';
@@ -25,10 +24,9 @@ import { OtaService } from './ota.service';
  * bir faylda aralashib, bir kuni qurilma yo'liga admin tekshiruvi
  * (yoki eng yomoni — teskarisi) qo'shilib ketishi mumkin edi.
  *
- * ⚠️ `TelemetryModule` IMPORT QILINADI faqat `DeviceThrottlerGuard`
- * uchun: u xotirada sanoqchi yuritadi, demak YAGONA nusxa bo'lishi
- * shart. Har modul o'z nusxasini yasasa, bitta qurilma ikki chelakdan
- * ovqatlanib, chegara amalda ikki baravarga chiqardi.
+ * ⚠️ Qurilma chegaralari (`DeviceRateLimiter`, `DeviceIpThrottlerGuard`)
+ * `DevicesModule` dan keladi — telemetriya bilan AYNI singleton, ya'ni
+ * bitta qurilma ikki chelakdan «ovqatlanmaydi».
  */
 @Module({
   imports: [
@@ -40,7 +38,6 @@ import { OtaService } from './ota.service';
       Device,
     ]),
     DevicesModule,
-    TelemetryModule,
   ],
   controllers: [OtaController, FirmwareController],
   providers: [OtaService, FirmwareService],

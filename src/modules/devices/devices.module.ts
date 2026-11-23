@@ -13,6 +13,8 @@ import { GeoModule } from '../geo/geo.module';
 import { BoilerSetupController } from './boiler-setup.controller';
 import { BoilerSetupService } from './boiler-setup.service';
 import { DeviceAuthService } from './device-auth.service';
+import { DeviceIpThrottlerGuard } from './device-ip-throttler.guard';
+import { DeviceRateLimiter } from './device-rate-limiter.service';
 import { DeviceKeyService } from './device-key.service';
 import { DevicesController } from './devices.controller';
 import { DevicesService } from './devices.service';
@@ -47,12 +49,22 @@ import { PendingDevicesService } from './pending-devices.service';
     DeviceKeyService,
     DeviceAuthService,
     PendingDevicesService,
+    /*
+     * ⚠️ Sanoqchi XOTIRADA — YAGONA nusxa (singleton) bo'lishi shart:
+     * telemetriya va OTA kontrollerlari AYNI chelakdan foydalanadi.
+     * Guard'ning o'zi holatsiz, shuning uchun har modulda qayta
+     * yaratilishi xavfsiz.
+     */
+    DeviceRateLimiter,
+    DeviceIpThrottlerGuard,
   ],
   exports: [
     DevicesService,
     DeviceKeyService,
     DeviceAuthService,
     PendingDevicesService,
+    DeviceRateLimiter,
+    DeviceIpThrottlerGuard,
   ],
 })
 export class DevicesModule {}

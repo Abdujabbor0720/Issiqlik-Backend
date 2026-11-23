@@ -9,7 +9,6 @@ import { DevicesModule } from '../devices/devices.module';
 import { GeoModule } from '../geo/geo.module';
 import { RealtimeModule } from '../realtime/realtime.module';
 import { RoomsModule } from '../rooms/rooms.module';
-import { DeviceThrottlerGuard } from './device-throttler.guard';
 import { IngestController } from './ingest.controller';
 import { TelemetryController } from './telemetry.controller';
 import { TelemetryService } from './telemetry.service';
@@ -25,15 +24,7 @@ import { TelemetryService } from './telemetry.service';
     GeoModule,
   ],
   controllers: [IngestController, TelemetryController],
-  /*
-   * ⚠️ `DeviceThrottlerGuard` sanoqchisini XOTIRADA saqlaydi, demak u
-   * YAGONA nusxa (singleton) bo'lishi SHART. `@UseGuards(Class)` bilan
-   * Nest uni konteynerdan oladi — shuning uchun u provider sifatida
-   * ro'yxatda turishi va `exports` da bo'lishi kerak (OTA moduli ham
-   * AYNI nusxani ishlatadi, aks holda har modul o'z hisobini yuritib,
-   * chegara ikki baravarga chiqardi).
-   */
-  providers: [TelemetryService, DeviceThrottlerGuard],
-  exports: [TelemetryService, DeviceThrottlerGuard],
+  providers: [TelemetryService],
+  exports: [TelemetryService],
 })
 export class TelemetryModule {}

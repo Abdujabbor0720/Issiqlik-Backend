@@ -140,4 +140,22 @@ describe('validationSchema', () => {
       ).toBe(1);
     });
   });
+
+  describe('proksi ishonchi (TRUST_PROXY)', () => {
+    it('berilmasa — sukut loopback, qabul qilinadi', () => {
+      expect(validate(validEnv())).toEqual([]);
+    });
+
+    it('loopback / CIDR / hop soni qabul qilinadi', () => {
+      for (const value of ['loopback', '172.18.0.0/16', '1', 'false']) {
+        expect(validate({ ...validEnv(), TRUST_PROXY: value })).toEqual([]);
+      }
+    });
+
+    it('⚠️ «true» — server ISHGA TUSHMAYDI (soxta X-Forwarded-For xavfi)', () => {
+      const messages = validate({ ...validEnv(), TRUST_PROXY: 'true' });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain('taqiqlangan');
+    });
+  });
 });

@@ -115,10 +115,8 @@ import { UsersModule } from './modules/users/users.module';
     RoomsModule,
     TelemetryModule,
     /*
-     * ⚠️ OTA moduli `TelemetryModule` DAN KEYIN: u `DeviceThrottlerGuard`
-     * ni shu moduldan oladi (xotirada sanoqchi — yagona nusxa bo'lishi
-     * shart). Ro'yxatdagi tartib Nest uchun majburiy emas, lekin
-     * bog'liqlik yo'nalishini ko'rsatadi.
+     * ⚠️ Qurilma chegaralari (`DeviceRateLimiter`) `DevicesModule` da —
+     * telemetriya va OTA AYNI singleton'dan foydalanadi.
      */
     OtaModule,
     DashboardModule,

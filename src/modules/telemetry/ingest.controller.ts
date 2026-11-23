@@ -9,11 +9,12 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiExcludeController, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Throttle } from '@nestjs/throttler';
+import { SkipThrottle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
 import { RawResponse } from '../../common/decorators/raw-response.decorator';
-import { DeviceThrottlerGuard } from './device-throttler.guard';
+import { clientIpOf } from '../../config/trust-proxy';
+import { DeviceIpThrottlerGuard } from '../devices/device-ip-throttler.guard';
 import { parseDeviceRequest } from './dto/ingest.dto';
 import type { IngestResult } from './telemetry.service';
 import { TelemetryService } from './telemetry.service';
@@ -51,13 +52,15 @@ import { TelemetryService } from './telemetry.service';
 @ApiTags('Telemetriya (ESP32)')
 @ApiExcludeController()
 /*
- * ⚠️⚠️ IKKI CHELAK BIRGA: global `ThrottlerGuard` (IP bo'yicha, keng —
- * `@Throttle` bilan 2000/daqiqa) va shu guard (`device_id` bo'yicha,
- * tor — 20/daqiqa). Faqat IP bo'yicha cheklansa, bitta buzuq plata
- * NAT ortidan bazani to'ldirardi; faqat qurilma bo'yicha cheklansa,
- * identifikatorsiz so'rovlar cheklovsiz qolardi.
+ * ⚠️⚠️ CHEGARALAR (`DeviceRateLimiter`):
+ *   • IP bo'yicha himoya to'ri — shu guard, autentifikatsiyadan OLDIN
+ *     (sukut 1000/daqiqa: bitta NAT ortida yuzlab plata bo'lishi mumkin);
+ *   • qurilma bo'yicha asosiy chegara — `DeviceAuthService.authenticate()`
+ *     ichida, token tekshiruvidan KEYIN (sukut 20/daqiqa).
+ * Global `ThrottlerGuard` (panel uchun, 300/daqiqa) bu yerda O'CHIQ.
  */
-@UseGuards(DeviceThrottlerGuard)
+@SkipThrottle()
+@UseGuards(DeviceIpThrottlerGuard)
 @Controller()
 export class IngestController {
   constructor(private readonly service: TelemetryService) {}
@@ -70,16 +73,6 @@ export class IngestController {
    */
   @Public()
   @RawResponse()
-  /*
-   * ⚠️ ALOHIDA, KENG limit: umumiy limit (daqiqasiga 300) butun IP
-   * uchun va bitta NAT ortidagi o'nlab qurilma uni darhol tugatardi.
-   * Bu yerda esa daqiqasiga 2000 — qurilmalar soniga mo'ljallangan.
-   *
-   * ⚠️ Bu CHELAK IP BO'YICHA. Qurilma bo'yicha tor chelak alohida
-   * guard'da (§4: «Har bir device_id va IP uchun rate limit qo'y») —
-   * ikkalasi BIRGA ishlaydi.
-   */
-  @Throttle({ default: { limit: 2000, ttl: 60_000 } })
   @Post('api/data')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'ESP32 dan harorat qabul qilish (eski manzil)' })
@@ -105,7 +98,6 @@ export class IngestController {
    */
   @Public()
   @RawResponse()
-  @Throttle({ default: { limit: 2000, ttl: 60_000 } })
   @Post('index.php/api/integrations/telemetry')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'ESP32 v2.0.0 telemetriyasi (qotirilgan manzil)' })
@@ -124,7 +116,6 @@ export class IngestController {
    */
   @Public()
   @RawResponse()
-  @Throttle({ default: { limit: 2000, ttl: 60_000 } })
   @Post('api/integrations/telemetry')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'ESP32 v2.0.0 telemetriyasi (prefikssiz)' })
@@ -161,7 +152,8 @@ export class IngestController {
     const parsed = await parseDeviceRequest(req.headers, body, req.query);
 
     return this.service.ingest(parsed.dto, parsed.apiKey, parsed.raw, {
-      ip: req.ip ?? req.socket.remoteAddress ?? null,
+      // ⚠️ Haqiqiy mijoz IP (`trust proxy`), `::ffff:` prefiksisiz.
+      ip: clientIpOf(req),
       firmwareVersion: parsed.firmwareVersion,
       deviceTypeHeader: parsed.deviceTypeHeader,
     });

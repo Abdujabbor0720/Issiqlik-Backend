@@ -111,6 +111,27 @@ export interface AppConfig {
     maxConcurrentDownloads: number;
   };
   throttle: { ttl: number; limit: number };
+
+  /**
+   * PROKSI ISHONCHI (`TRUST_PROXY`, `src/config/trust-proxy.ts`).
+   *
+   * ⚠️⚠️ Busiz `req.ip` doim nginx manzili (`127.0.0.1`): «Yangi
+   * qurilmalar» dagi IP ustuni foydasiz va IP bo'yicha har qanday chegara
+   * BUTUN parkni bitta chelakka tiqadi. `true` taqiqlangan — u mijozga
+   * IP manzilini o'zi tanlashga imkon berardi.
+   */
+  trustProxy: string;
+
+  /**
+   * QURILMA YO'LLARI CHEGARALARI (telemetriya, OTA) — daqiqasiga.
+   *
+   * ⚠️ `perDevice` — ASOSIY chegara, TOKEN TEKSHIRUVIDAN KEYIN (qurilma
+   * kimligi isbotlangach) qo'llanadi: oldin qo'llansa, hujumchi har
+   * so'rovda yangi `device_id` yozib uni chetlab o'tardi.
+   * `perIp` — faqat himoya to'ri: bitta maktab yoki mobil operator NAT'i
+   * ortida o'nlab–yuzlab plata bitta tashqi IP bilan chiqadi.
+   */
+  deviceRateLimit: { perDevicePerMinute: number; perIpPerMinute: number };
 }
 
 export default (): AppConfig => ({
@@ -196,5 +217,18 @@ export default (): AppConfig => ({
   throttle: {
     ttl: parseInt(process.env.THROTTLE_TTL ?? '60', 10),
     limit: parseInt(process.env.THROTTLE_LIMIT ?? '300', 10),
+  },
+
+  trustProxy: (process.env.TRUST_PROXY ?? '').trim() || 'loopback',
+
+  deviceRateLimit: {
+    perDevicePerMinute: parseInt(
+      process.env.DEVICE_RATE_LIMIT_PER_MIN ?? '20',
+      10,
+    ),
+    perIpPerMinute: parseInt(
+      process.env.DEVICE_IP_RATE_LIMIT_PER_MIN ?? '1000',
+      10,
+    ),
   },
 });

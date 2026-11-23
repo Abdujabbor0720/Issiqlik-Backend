@@ -19,7 +19,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiExcludeController, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Throttle } from '@nestjs/throttler';
+import { SkipThrottle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import type { DeviceType } from '../../common/constants/enums';
 import { Public } from '../../common/decorators/public.decorator';
@@ -31,7 +31,8 @@ import {
   extractFirmwareVersion,
   extractDeviceTypeHeader,
 } from '../telemetry/dto/ingest.dto';
-import { DeviceThrottlerGuard } from '../telemetry/device-throttler.guard';
+import { clientIpOf } from '../../config/trust-proxy';
+import { DeviceIpThrottlerGuard } from '../devices/device-ip-throttler.guard';
 import type { OtaCheckResponse } from './ota.service';
 import { OtaService } from './ota.service';
 
@@ -53,7 +54,13 @@ import { OtaService } from './ota.service';
  */
 @ApiTags('Masofadan yangilash (OTA)')
 @ApiExcludeController()
-@UseGuards(DeviceThrottlerGuard)
+/*
+ * ⚠️ Qurilma chegaralari telemetriya bilan AYNI chelakda: IP to'ri shu
+ * guard'da (autentifikatsiyadan OLDIN), qurilma chegarasi esa
+ * `DeviceAuthService.authenticate()` da (token tekshiruvidan KEYIN).
+ */
+@SkipThrottle()
+@UseGuards(DeviceIpThrottlerGuard)
 @Controller()
 export class OtaController {
   private readonly logger = new Logger(OtaController.name);
@@ -75,12 +82,6 @@ export class OtaController {
    */
   @Public()
   @RawResponse()
-  /*
-   * ⚠️ Kengroq IP chelagi: tekshiruv 30 daqiqada bir keladi, lekin
-   * bitta NAT ortida o'nlab qurilma bo'lishi mumkin. Qurilma bo'yicha
-   * tor chelak `DeviceThrottlerGuard` da.
-   */
-  @Throttle({ default: { limit: 2000, ttl: 60_000 } })
   @Get('ota/index.php')
   @ApiOperation({ summary: 'OTA: yangilanishni tekshirish / faylni olish' })
   async get(
@@ -135,7 +136,6 @@ export class OtaController {
    */
   @Public()
   @RawResponse()
-  @Throttle({ default: { limit: 2000, ttl: 60_000 } })
   @Post('ota/index.php')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'OTA: qurilma holati hisoboti' })
@@ -335,7 +335,8 @@ export class OtaController {
       deviceType:
         parseDeviceType(typeQuery) ??
         parseDeviceType(extractDeviceTypeHeader(headers)),
-      ip: req.ip ?? req.socket.remoteAddress ?? null,
+      // ⚠️ Haqiqiy mijoz IP (`trust proxy`) — `lastIpAddress` va OTA jurnali uchun.
+      ip: clientIpOf(req),
     };
   }
 

@@ -7,7 +7,9 @@ import {
 import { Reflector } from '@nestjs/core';
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
+import type { Express } from 'express';
 import helmet from 'helmet';
+import { parseTrustProxy } from './config/trust-proxy';
 
 /**
  * ILOVA SOZLAMASI — `main.ts` va e2e testlar uchun BITTA joy.
@@ -19,9 +21,32 @@ import helmet from 'helmet';
  */
 export function configureApp(
   app: INestApplication,
-  options: { apiPrefix: string; corsOrigins: string[]; isProd: boolean },
+  options: {
+    apiPrefix: string;
+    corsOrigins: string[];
+    isProd: boolean;
+    /** `TRUST_PROXY` xom qiymati; berilmasa — `loopback`. */
+    trustProxy?: string;
+  },
 ): void {
   const { apiPrefix, corsOrigins, isProd } = options;
+
+  /*
+   * ⚠️⚠️ PROKSI ISHONCHI — HAMMA middleware'dan OLDIN.
+   *
+   * Zanjir: qurilma → Caddy (TLS) → nginx → Node. Busiz `req.ip` doim
+   * nginx manzili (`127.0.0.1`) edi: «Yangi qurilmalar» dagi IP foydasiz,
+   * IP bo'yicha har qanday chegara (panel 300/daqiqa, login 10/daqiqa,
+   * qurilma to'ri) esa BUTUN viloyatni bitta chelakka tiqardi.
+   *
+   * Faqat ishonchli hop'dan kelgan `X-Forwarded-For` hisobga olinadi
+   * (sukut `loopback` — nginx shu serverda). `true` sozlamasi ATAYLAB
+   * qo'llab-quvvatlanmaydi (`parseTrustProxy`).
+   */
+  (app.getHttpAdapter().getInstance() as Express).set(
+    'trust proxy',
+    parseTrustProxy(options.trustProxy),
+  );
 
   /*
    * ⚠️⚠️ `/api/data` GLOBAL PREFIKSDAN CHIQARIB YUBORILGAN.

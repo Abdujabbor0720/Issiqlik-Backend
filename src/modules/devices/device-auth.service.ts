@@ -14,6 +14,7 @@ import { isUniqueViolation } from '../../helpers/db-errors.helper';
 import { decideDeviceType } from '../../helpers/device-profile.helper';
 import { AuditService } from '../audit/audit.service';
 import { DeviceKeyService } from './device-key.service';
+import { DeviceRateLimiter } from './device-rate-limiter.service';
 
 export type TokenKind = 'personal' | 'shared';
 
@@ -101,7 +102,9 @@ const TYPE_WARN_INTERVAL_MS = 30 * 60_000;
  *
  * Javob kodlari (qurilma xatti-harakati shunga bog'liq, §4):
  *   • 401 — token yo'q yoki xato;
- *   • 403 — qurilma ro'yxatda yo'q → «Yangi qurilmalar» ro'yxatiga yoziladi.
+ *   • 403 — qurilma ro'yxatda yo'q → «Yangi qurilmalar» ro'yxatiga yoziladi;
+ *   • 429 — ISBOTLANGAN qurilma daqiqalik chegarasidan oshdi
+ *     (`DeviceRateLimiter`, sukut 20/daqiqa).
  *
  * ⚠️⚠️ AVTOMATIK RO'YXATGA OLISH YO'Q. Ro'yxatda yo'q `device_id` HAR DOIM
  * 403 oladi — hatto to'g'ri umumiy token bilan ham. Qurilmani faqat admin
@@ -121,6 +124,7 @@ export class DeviceAuthService {
     private readonly keys: DeviceKeyService,
     private readonly config: ConfigService,
     private readonly audit: AuditService,
+    private readonly rateLimiter: DeviceRateLimiter,
   ) {}
 
   async authenticate(
@@ -158,6 +162,15 @@ export class DeviceAuthService {
     if (!device.isActive) {
       throw new UnauthorizedException('Qurilma faolsizlantirilgan');
     }
+
+    /*
+     * ⚠️⚠️ QURILMA CHEGARASI — AYNAN SHU YERDA, token tekshiruvidan KEYIN.
+     * Oldin qo'llansa, hujumchi har so'rovda yangi `device_id` yozib uni
+     * chetlab o'tardi (kalit — tasdiqlanmagan da'vo bo'lardi). Endi kalit —
+     * isbotlangan qurilma; tokensiz/xato tokenli oqimni IP chelagi
+     * (`DeviceIpThrottlerGuard`) to'xtatadi.
+     */
+    this.rateLimiter.consumeDevice(device.deviceId);
 
     // ⚠️ Faqat O'ZGARGANDA yoziladi — har signalda UPDATE bo'lmasligi uchun.
     if (device.lastTokenKind !== tokenKind) {

@@ -8,9 +8,10 @@ import {
   Post,
   Query,
   Req,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Throttle } from '@nestjs/throttler';
+import { SkipThrottle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { PERMISSIONS } from '../../common/constants/permissions';
 import {
@@ -23,6 +24,8 @@ import { RawResponse } from '../../common/decorators/raw-response.decorator';
 import { IdParamDto } from '../../common/dto/id-param.dto';
 import { parseDeviceRequest } from './dto/ingest.dto';
 import { TelemetryQueryDto } from './dto/telemetry-query.dto';
+import { clientIpOf } from '../../config/trust-proxy';
+import { DeviceIpThrottlerGuard } from '../devices/device-ip-throttler.guard';
 import { DevicesService } from '../devices/devices.service';
 import { TelemetryService } from './telemetry.service';
 
@@ -42,7 +45,9 @@ export class TelemetryController {
    */
   @Public()
   @RawResponse()
-  @Throttle({ default: { limit: 2000, ttl: 60_000 } })
+  // ⚠️ Qurilma yo'li: panel chegarasi emas, qurilma chegaralari (`IngestController` bilan AYNI).
+  @SkipThrottle()
+  @UseGuards(DeviceIpThrottlerGuard)
   @Post('ingest')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'ESP32 dan harorat qabul qilish' })
@@ -58,7 +63,7 @@ export class TelemetryController {
     const parsed = await parseDeviceRequest(req.headers, body, req.query);
 
     return this.service.ingest(parsed.dto, parsed.apiKey, parsed.raw, {
-      ip: req.ip ?? req.socket.remoteAddress ?? null,
+      ip: clientIpOf(req),
       firmwareVersion: parsed.firmwareVersion,
       deviceTypeHeader: parsed.deviceTypeHeader,
     });

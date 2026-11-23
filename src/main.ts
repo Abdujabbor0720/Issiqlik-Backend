@@ -18,8 +18,9 @@ async function bootstrap(): Promise<void> {
   const apiPrefix = config.getOrThrow<string>('apiPrefix');
   const corsOrigins = config.getOrThrow<string[]>('corsOrigins');
   const isProd = config.get<string>('env') === 'production';
+  const trustProxy = config.getOrThrow<string>('trustProxy');
 
-  configureApp(app, { apiPrefix, corsOrigins, isProd });
+  configureApp(app, { apiPrefix, corsOrigins, isProd, trustProxy });
 
   app.enableShutdownHooks();
 
@@ -63,6 +64,11 @@ async function bootstrap(): Promise<void> {
     );
   }
   logger.log(`Muhit: ${config.get('env')} | CORS: ${corsOrigins.join(', ')}`);
+  logger.log(
+    `Proksi ishonchi (TRUST_PROXY): ${trustProxy} | qurilma chegarasi: ` +
+      `${config.get<number>('deviceRateLimit.perDevicePerMinute')}/daqiqa, ` +
+      `IP to‘ri: ${config.get<number>('deviceRateLimit.perIpPerMinute')}/daqiqa`,
+  );
 }
 
 void bootstrap();

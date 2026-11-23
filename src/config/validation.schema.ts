@@ -1,4 +1,5 @@
 import * as Joi from 'joi';
+import { parseTrustProxy } from './trust-proxy';
 
 /**
  * Sozlama yetishmasa server ISHGA TUSHMASIN.
@@ -148,6 +149,33 @@ export const validationSchema = Joi.object({
 
   THROTTLE_TTL: Joi.number().default(60),
   THROTTLE_LIMIT: Joi.number().default(300),
+
+  /*
+   * ⚠️⚠️ PROKSI ISHONCHI. Zanjir: Caddy → nginx → Node; Node faqat nginx'ga
+   * ishonadi (sukut `loopback`). `true`, `*`, `0.0.0.0/0` — RAD ETILADI:
+   * ular mijozga `X-Forwarded-For` bilan IP'sini tanlash imkonini berardi
+   * va server bunday sozlama bilan ishga TUSHMAYDI.
+   */
+  TRUST_PROXY: Joi.string()
+    .allow('')
+    .default('loopback')
+    .custom((value: string) => {
+      parseTrustProxy(value);
+      return value;
+    }, 'trust proxy'),
+
+  /*
+   * ⚠️ Qurilma bo'yicha chegara (token tekshiruvidan KEYIN) — telemetriya
+   * daqiqada 1, OTA tekshiruvi 30 daqiqada 1, hisobot va yuklab olish
+   * vaqti-vaqti bilan: 20 normal plataga keng, buzuq plataga tor.
+   * IP bo'yicha — himoya to'ri, NAT ortidagi yuzlab plata uchun keng.
+   */
+  DEVICE_RATE_LIMIT_PER_MIN: Joi.number().integer().min(5).max(600).default(20),
+  DEVICE_IP_RATE_LIMIT_PER_MIN: Joi.number()
+    .integer()
+    .min(100)
+    .max(100_000)
+    .default(1000),
 
   /*
    * ⚠️ FAYL ARXIVI — DigitalOcean Spaces (S3 bilan mos). IXTIYORIY:
