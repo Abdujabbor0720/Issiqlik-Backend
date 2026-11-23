@@ -208,6 +208,21 @@ butun viloyat, tanlangan tumanlar, obyekt turi yoki tanlangan qurilmalar.
 * Kotyol `.bin` hech qachon xona platasiga taklif qilinmaydi (va aksincha):
   qurilmaning turi `type=` / `X-Device-Type` dan, aytilmasa bazadan olinadi.
 
+### Proksi, mijoz IP va qurilma chegaralari
+
+Zanjir: `qurilma → Caddy (TLS) → nginx → Node`. Konfiguratsiya namunalari —
+`deploy/`, joriy qilish — [docs/DEPLOY-2026-11-23.md](docs/DEPLOY-2026-11-23.md).
+
+| O'zgaruvchi | Sukut | Nima |
+|---|---|---|
+| `TRUST_PROXY` | `loopback` | Node faqat shu hop'dan kelgan `X-Forwarded-For` ga ishonadi. `true` — taqiqlangan |
+| `DEVICE_RATE_LIMIT_PER_MIN` | `20` | qurilma bo'yicha, **token tekshiruvidan keyin** |
+| `DEVICE_IP_RATE_LIMIT_PER_MIN` | `1000` | IP bo'yicha himoya to'ri (NAT ortida yuzlab plata) |
+
+Qurilma yo'llarida panelning `THROTTLE_*` chegarasi qo'llanmaydi. Proshivka
+yuklash yo'llari uchun nginx `client_max_body_size` kamida `4m`; Node
+OTA bo'limidan (1 966 080) katta faylga JSON 413 qaytaradi.
+
 ---
 
 ## 6. Kotyol holati — asosiy qoida

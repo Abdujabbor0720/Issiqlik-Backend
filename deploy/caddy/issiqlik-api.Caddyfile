@@ -1,0 +1,49 @@
+# ═══════════════════════════════════════════════════════════════════════
+#  issiqlik-api.yaxshihayot.uz — Caddy (TLS) → nginx, MAQSADLI holat
+#
+#  ⚠️ NAMUNA: mavjud sayt blokini butunlay almashtirmang — faqat
+#     belgilangan qatorlarni solishtirib, kerakligini ko'chiring.
+#     Batafsil: docs/DEPLOY-2026-11-23.md
+#
+#  Tekshirish va qo'llash (RESTART EMAS):
+#     caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+#     sudo systemctl reload caddy        # yoki: caddy reload --config ...
+# ═══════════════════════════════════════════════════════════════════════
+
+issiqlik-api.yaxshihayot.uz {
+	# ⚠️⚠️ FAQAT Let's Encrypt. Proshivkada faqat ISRG ildizlari bor
+	# (firmware/include/root_ca.h: X1, X2, Root YR, Root YE). Caddy sukut
+	# bo'yicha LE ishlamay qolsa ZeroSSL'ga o'tadi — o'sha sertifikat bilan
+	# BUTUN park TLS bosqichida uziladi. 2026-11-23: hozirgi sertifikat
+	# LE YE2 (to'g'ri) — bu blok kelajakdagi yangilashni kafolatlaydi.
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+		}
+	}
+
+	# ── 1-BO'LIM ── Agar mavjud konfiguratsiyada `request_body` bo'lsa,
+	# `max_size` nginx'dagi eng katta chegaradan (Excel import 12m) kichik
+	# bo'lmasin. Bo'lmasa — Caddy'da sukut bo'yicha chegara YO'Q, qo'shmang.
+	# request_body {
+	# 	max_size 16MB
+	# }
+
+	# ⚠️ Agar `encode` bo'lsa — /ota/* ni chiqarib tashlang: siqilgan
+	# javobda Content-Length yo'qoladi va qurilma «hajm mos emas» deydi.
+	# @compressible not path /ota/*
+	# encode @compressible gzip
+
+	reverse_proxy 127.0.0.1:8080 {
+		# ── 2-BO'LIM ── Mijoz yuborgan X-Forwarded-For ga ISHONILMAYDI:
+		# qiymat har doim Caddy ko'rgan haqiqiy TCP manzil bilan almashtiriladi.
+		# (Caddy ≥ 2.5 sukut bo'yicha ham shunday qiladi; aniq yozilgani —
+		# versiya va `trusted_proxies` sozlamasidan qat'i nazar kafolat.)
+		# ⚠️ `trusted_proxies` QO'YMANG: oldida CDN yo'q va bo'lmasligi kerak.
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Real-IP {remote_host}
+
+		# OTA yuklab berish — oqim bilan, buferlanmasdan.
+		flush_interval -1
+	}
+}

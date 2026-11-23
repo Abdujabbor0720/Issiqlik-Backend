@@ -35,85 +35,44 @@ Bu nom proshivkaga qotirib yozilgan (`firmware/include/config.h` dagi
 bo'lishi shart. Farq qilsa, OTA tekshiruvi `{"update":false}` qaytaradi
 va server jurnaliga sabab yoziladi.
 
-⚠️ Sertifikat **har ikkala** nom uchun alohida olinadi:
-`certbot --nginx -d issiqlik.yaxshihayot.uz -d issiqlik-api.yaxshihayot.uz`
+⚠️ Sertifikatni **Caddy** oladi va yangilaydi (certbot emas). U **faqat
+Let's Encrypt** bo'lishi shart: Caddy sukut bo'yicha LE ishlamasa ZeroSSL'ga
+o'tadi va o'sha sertifikat bilan butun park uziladi —
+`deploy/caddy/issiqlik-api.Caddyfile` dagi `tls { issuer acme … }` bloki.
 
-### nginx namunasi
+### Proksi zanjiri (2026-11-23 da tekshirilgan)
 
-```nginx
-# ───────── Kabinet (statik fayllar) ─────────
-server {
-    listen 443 ssl http2;
-    server_name issiqlik.yaxshihayot.uz;
-
-    ssl_certificate     /etc/letsencrypt/live/issiqlik.yaxshihayot.uz/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/issiqlik.yaxshihayot.uz/privkey.pem;
-
-    # ⚠️ Deploy menejeri yoygan papka + `dist/`. `npm run build`
-    #    natijasi aynan shu yerda bo'ladi.
-    root /var/www/issiqlik-kotyol/issiqlik-frontend/dist;
-    index index.html;
-
-    # ⚠️ SPA: brauzerdagi yo'llar (/boilers/<id>) serverda fayl emas.
-    #    Busiz sahifani yangilaganda 404 chiqardi.
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-
-    # ⚠️ index.html KESHLANMAYDI: aks holda yangi reliz chiqqanda
-    #    brauzer eski fayl nomlarini so'rab, oq ekran ko'rsatardi.
-    location = /index.html {
-        add_header Cache-Control "no-store";
-    }
-}
-
-# ───────── API + OTA (qurilmalar shu yerga keladi) ─────────
-server {
-    listen 443 ssl http2;
-    server_name issiqlik-api.yaxshihayot.uz;
-
-    ssl_certificate     /etc/letsencrypt/live/issiqlik-api.yaxshihayot.uz/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/issiqlik-api.yaxshihayot.uz/privkey.pem;
-
-    # ⚠️⚠️ Proshivka faylini nginx SIQMASLIGI kerak: Content-Length
-    #    aynan `size` ga teng bo'lishi shart, aks holda qurilma
-    #    HAR BIR yangilanishni "hajm mos emas" deb rad etadi.
-    gzip off;
-
-    # ⚠️ Proshivka 1.9 MB; yuklash uchun chegara kengaytiriladi.
-    client_max_body_size 4m;
-
-    location / {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_set_header Host              $host;
-        # ⚠️ Busiz barcha qurilma bitta IP (127.0.0.1) dan ko'rinadi va
-        #    IP bo'yicha cheklov butun parkni bitta chelakka tiqardi.
-        proxy_set_header X-Real-IP         $remote_addr;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-
-        # ⚠️ WebSocket (jonli yangilanish) uchun.
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade    $http_upgrade;
-        proxy_set_header Connection "upgrade";
-
-        # ⚠️ 1.9 MB fayl sekin kanalda 20 soniyadan ko'p ketadi.
-        proxy_read_timeout 120s;
-        proxy_buffering    off;
-    }
-}
-
-# ⚠️ HTTP -> HTTPS. Qurilma redirect'ga ERGASHMAYDI, lekin u baribir
-#    to'g'ridan-to'g'ri https:// ga murojaat qiladi -- bu blok faqat
-#    brauzerdan kirgan odam uchun.
-server {
-    listen 80;
-    server_name issiqlik.yaxshihayot.uz issiqlik-api.yaxshihayot.uz;
-    return 301 https://$host$request_uri;
-}
+```
+ESP32 / brauzer ──TLS──► Caddy :443 ──HTTP──► nginx ──► Node 127.0.0.1:3000
+                        (Let's Encrypt)       (yo'llar,   (NestJS)
+                                               chegaralar)
 ```
 
----
+Tashqaridan ko'rinadi: javobda `via: 1.1 Caddy` va `server: nginx`.
+TLS **Caddy'da** tugaydi (sertifikat: Let's Encrypt `YE2` → `Root YE` →
+`ISRG Root X2` → `X1` — proshivkadagi ildizlarga mos).
+
+Maqsadli konfiguratsiya — repozitoriyada, izohlari bilan:
+
+| Fayl | Nima |
+|---|---|
+| [`deploy/nginx/issiqlik-api.conf`](../deploy/nginx/issiqlik-api.conf) | `set_real_ip_from` (faqat Caddy), proshivka yo'llariga `client_max_body_size 4m`, JSON 413, OTA uchun `gzip off` / `proxy_buffering off` |
+| [`deploy/caddy/issiqlik-api.Caddyfile`](../deploy/caddy/issiqlik-api.Caddyfile) | faqat Let's Encrypt, `X-Forwarded-For` mijozdan olinmaydi, `flush_interval -1` |
+
+Joriy qilish tartibi, tekshiruv buyruqlari va orqaga qaytarish —
+[`docs/DEPLOY-2026-11-23.md`](DEPLOY-2026-11-23.md).
+
+⚠️⚠️ Uchta qoida — buzilsa park jimgina ishlamay qoladi:
+
+1. **Haqiqiy mijoz IP.** nginx faqat Caddy manzilidan kelgan
+   `X-Forwarded-For` ga ishonadi (`set_real_ip_from`), Node — faqat nginx'ga
+   (`TRUST_PROXY=loopback`). Busiz `req.ip` doim `127.0.0.1`: «Yangi
+   qurilmalar» dagi IP foydasiz, IP bo'yicha chegara esa butun parkni bitta
+   chelakka tiqadi. `TRUST_PROXY=true` — taqiqlangan (server ishga tushmaydi).
+2. **Proshivka yuklash ≤ 4m.** OTA bo'limi 1 966 080 bayt + multipart.
+   nginx sukuti (1m) bilan HECH QANDAY proshivka yuklab bo'lmaydi (HTML 413).
+3. **OTA javobi siqilmaydi.** `Content-Length` aynan `size` bo'lishi shart —
+   gzip/chunked bo'lsa qurilma har yangilanishni «hajm mos emas» deb rad etadi.
 
 ## 0.5. Deploy menejerida sozlash
 
