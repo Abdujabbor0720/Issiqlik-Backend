@@ -14,14 +14,21 @@ import {
   UserRole,
 } from '../../common/constants/enums';
 import type { AuthUser } from '../../common/decorators/current-user.decorator';
+import { PERMISSIONS } from '../../common/constants/permissions';
 import { PaginatedResult } from '../../common/dto/pagination.dto';
 import { Boiler } from '../../database/entities/boiler.entity';
 import { Organization } from '../../database/entities/catalog.entities';
 import { Device } from '../../database/entities/device.entity';
 import { OtaEvent } from '../../database/entities/firmware.entities';
 import { PendingDevice } from '../../database/entities/pending-device.entity';
+import { lotRef } from '../../helpers/boiler-label.helper';
 import { isUniqueViolation } from '../../helpers/db-errors.helper';
-import { sanitizeReportedText } from '../../helpers/device-profile.helper';
+import {
+  institutionSuggestionLabel,
+  matchInstitution,
+  sanitizeReportedText,
+  type InstitutionMatchStatus,
+} from '../../helpers/device-profile.helper';
 import { assertDistrictAccess } from '../../helpers/scope.helper';
 import { AuditService } from '../audit/audit.service';
 import { DistrictDirectoryService } from '../geo/district-directory.service';
@@ -102,7 +109,28 @@ export interface DeviceRow {
   suggestion: {
     district: { key: string; name: string } | null;
     objectType: { code: string; name: string } | null;
+    /**
+     * Ko'rsatish uchun TAYYOR matn (panel shu maydonni chiqaradi):
+     * `yangi muassasa: MBSI (Baliqchi tumani, Maktab)` /
+     * `katalogdan: …` / `arxivlangan muassasa: …`.
+     */
     institution: string | null;
+    /** Muassasa taklifining tafsiloti — `institution` matni shundan quriladi. */
+    institutionMatch: {
+      status: InstitutionMatchStatus;
+      /** `existing`/`archived` — katalogdagi nom, `new` — plata yuborgani (tozalangan). */
+      name: string;
+      organizationId: string | null;
+      districtName: string | null;
+      objectTypeName: string | null;
+    } | null;
+    /**
+     * Tasdiqlash NIMANI to'ldiradi: kotyolga ulangan qurilmada joylashuv
+     * kotyoldan olinadi — kotyolning BO'SH muassasasi; aks holda qurilmaning.
+     */
+    target: 'device' | 'boiler';
+    /** «Tasdiqlash» tugmasi ma'noga egami (tasdiqlanadigan narsa bormi). */
+    canConfirm: boolean;
   } | null;
   /** Plata aytgan xom joylashuv (tekshirilgan kalitlar). */
   reported: {
@@ -127,6 +155,17 @@ export interface DeviceRow {
 }
 
 type DeviceWithJoins = Device & { lastOtaEvent?: OtaEvent | null };
+
+type CatalogEntry = Pick<
+  Organization,
+  'id' | 'name' | 'isArchived' | 'objectTypeId'
+>;
+
+/**
+ * TUMAN MUASSASALARI KATALOGI — bitta so'rov (ro'yxat sahifasi) davomida kesh.
+ * ⚠️ Ro'yxatdagi 50 qurilma uchun 50 ta so'rov emas, har tumanga bittadan.
+ */
+type CatalogLookup = (districtKey: string) => Promise<CatalogEntry[]>;
 
 @Injectable()
 export class DevicesService {
@@ -215,7 +254,10 @@ export class DevicesService {
     }
 
     const [items, total] = await qb.getManyAndCount();
-    const rows = await Promise.all(items.map((item) => this.toRow(item)));
+    const catalog = this.catalogLookup();
+    const rows = await Promise.all(
+      items.map((item) => this.toRow(item, catalog)),
+    );
     return new PaginatedResult(rows, total, query.page, query.limit);
   }
 
@@ -494,9 +536,7 @@ export class DevicesService {
   ): Promise<DeviceRow> {
     const device = await this.findOneVisible(id, actor);
     if (device.boilerId) {
-      throw new BadRequestException(
-        'Qurilma kotyolga ulangan — joylashuv kotyoldan olinadi',
-      );
+      return this.confirmBoilerInstitution(device, dto, actor);
     }
     const fields = new Set(
       dto.fields?.length
@@ -534,13 +574,15 @@ export class DevicesService {
       const type = fields.has('objectType')
         ? await this.objectTypes.resolve(device.reportedObjectType)
         : null;
-      const organization = await this.findOrCreateInstitution(
+      const { organization, created } = await this.findOrCreateInstitution(
         district?.key ?? '',
         device.reportedInstitution,
         type?.id ?? null,
       );
       device.organizationId = organization.id;
-      changes.push(`muassasa: ${organization.name}`);
+      changes.push(
+        `muassasa: ${organization.name}${created ? ' (katalogga qo‘shildi)' : ''}`,
+      );
     }
 
     if (changes.length === 0) {
@@ -557,6 +599,102 @@ export class DevicesService {
       entityName: 'Device',
       entityId: device.id,
       summary: `Qurilma ${device.deviceId} joylashuvi tasdiqlandi (${changes.join(', ')})`,
+    });
+    return this.getRow(device.id, actor);
+  }
+
+  /**
+   * KOTYOLGA ULANGAN QURILMA: plata aytgan muassasani KOTYOLNING BO'SH
+   * muassasasiga yozish.
+   *
+   * ⚠️⚠️ NIMA UCHUN KOTYOLGA. Ulangan qurilmaning joylashuvi kotyoldan
+   * olinadi (`toRow`: `boiler.organization`), XAVF va dashboard ham obyektni
+   * faqat `devices.boiler_id → boilers.organization_id` orqali taniydi.
+   * Muassasa qurilmaga yozilsa, panelning bir joyida «MBSI» ko'rinib,
+   * xarita, XAVF va hisobotlarda muassasasiz qolardi. 2026-11-23:
+   * `esp32-0070077c641c` aynan shu holatda — kotyolga ulangan, kotyolda
+   * muassasa yo'q, taklif esa umuman chiqmasdi.
+   *
+   * ⚠️ Faqat BO'SH maydon: kotyolda muassasa bo'lsa — rad etiladi (plata
+   * qiymati paneldagini hech qachon almashtirmaydi). Yozuv SHARTLI
+   * (`organization_id IS NULL`): parallel tasdiqlash boshqasining
+   * tanlovini jimgina bosib ketmaydi.
+   *
+   * ⚠️ Kotyolni o'zgartirish — `boilers.update` ruxsati ham talab qilinadi
+   * (`devices.update` bilan kotyol yozuvini o'zgartirib bo'lmasin).
+   */
+  private async confirmBoilerInstitution(
+    device: Device,
+    dto: ConfirmLocationDto,
+    actor: AuthUser,
+  ): Promise<DeviceRow> {
+    const fields = new Set(
+      dto.fields?.length
+        ? dto.fields
+        : ['district', 'objectType', 'institution'],
+    );
+    const boiler = await this.boilers.findOne({
+      where: { id: device.boilerId as string },
+      select: {
+        id: true,
+        districtId: true,
+        organizationId: true,
+        lotNumber: true,
+      },
+    });
+    if (!boiler) throw new NotFoundException('Kotyol topilmadi');
+    assertDistrictAccess(actor, boiler.districtId);
+
+    if (
+      boiler.organizationId ||
+      !device.reportedInstitution ||
+      !(fields.has('institution') || fields.has('objectType'))
+    ) {
+      throw new BadRequestException(
+        'Tasdiqlanadigan taklif yo‘q — qurilma kotyolga ulangan, joylashuv kotyoldan olinadi',
+      );
+    }
+    if (!actor.permissions.includes(PERMISSIONS.BOILERS_UPDATE)) {
+      throw new ForbiddenException(
+        'Muassasa kotyolga yoziladi — «kotyollarni tahrirlash» ruxsati kerak',
+      );
+    }
+
+    const district = await this.districts.byId(boiler.districtId);
+    const type = fields.has('objectType')
+      ? await this.objectTypes.resolve(device.reportedObjectType)
+      : null;
+    const { organization, created } = await this.findOrCreateInstitution(
+      district?.key ?? '',
+      device.reportedInstitution,
+      type?.id ?? null,
+    );
+
+    const result = await this.boilers
+      .createQueryBuilder()
+      .update(Boiler)
+      .set({ organizationId: organization.id })
+      .where('id = :id', { id: boiler.id })
+      .andWhere('organization_id IS NULL')
+      .execute();
+    if (!result.affected) {
+      throw new ConflictException(
+        'Kotyolga hozirgina boshqa muassasa biriktirildi — sahifani yangilang',
+      );
+    }
+
+    const summary =
+      `Qurilma ${device.deviceId} taklifi tasdiqlandi: kotyol ` +
+      `${lotRef(boiler.lotNumber)} muassasasi — ${organization.name}` +
+      (created ? ' (katalogga qo‘shildi)' : '');
+    await this.audit.log({
+      actor,
+      action: AuditAction.UPDATE,
+      entityName: 'Boiler',
+      entityId: boiler.id,
+      summary,
+      before: { organizationId: null },
+      after: { organizationId: organization.id },
     });
     return this.getRow(device.id, actor);
   }
@@ -671,7 +809,7 @@ export class DevicesService {
           null;
         device.organizationId = (
           await this.findOrCreateInstitution(district?.key ?? '', name, typeId)
-        ).id;
+        ).organization.id;
       }
     }
 
@@ -909,39 +1047,46 @@ export class DevicesService {
   /**
    * KATALOGDAN TOPISH YOKI QO'SHISH — tuman ichida, nom bo'yicha.
    *
-   * ⚠️ Plata yuborgan nom TOZALANADI (boshqaruv va yo'nalish belgilari),
-   * solishtirish katta-kichik harfsiz. Bir vaqtda ikki so'rov bir xil nomni
-   * qo'shsa, ikkinchisi unique indeksga uriladi va mavjud yozuv qaytadi.
+   * ⚠️ FAQAT ADMIN AMALIDA chaqiriladi («Tasdiqlash», «Ro'yxatga olish»):
+   * telemetriya katalogga hech narsa yozmaydi — nom platadan keladi va unda
+   * xato yoki keraksiz matn bo'lishi mumkin.
+   *
+   * ⚠️ Solishtirish `matchInstitution` bilan (katta-kichik harf, tutuq
+   * belgisi turlari, ortiqcha bo'shliq) — `LOWER(name)` emas: aks holda
+   * «Bo'ston» va katalogdagi «Bo‘ston» ikki yozuv bo'lib qolardi. Yangi
+   * yozuv plata yuborgan nom bilan (tozalangan) yaratiladi. Bir vaqtda ikki
+   * so'rov qo'shsa, ikkinchisi unique indeksga uriladi va mavjud yozuv
+   * qaytadi.
    */
   private async findOrCreateInstitution(
     districtKey: string,
     rawName: string,
     objectTypeId: string | null,
-  ): Promise<Organization> {
+  ): Promise<{ organization: Organization; created: boolean }> {
     const name = sanitizeReportedText(rawName, 180);
     if (!districtKey || !name) {
       throw new BadRequestException('Muassasa nomi yoki tumani noto‘g‘ri');
     }
-    const find = () =>
-      this.organizations
-        .createQueryBuilder('org')
-        .where('org.district_key = :districtKey', { districtKey })
-        .andWhere('LOWER(org.name) = LOWER(:name)', { name })
-        .getOne();
-
-    const existing = await find();
-    if (existing) {
-      if (existing.isArchived) {
+    const find = async (): Promise<Organization | null> => {
+      const catalog = await this.organizations.find({
+        where: { districtKey },
+      });
+      const { status, match } = matchInstitution(catalog, name);
+      if (status === 'archived' && match) {
         throw new BadRequestException(
-          `«${existing.name}» muassasasi arxivlangan — katalogda tiklang`,
+          `«${match.name}» muassasasi arxivlangan — katalogda tiklang`,
         );
       }
-      return existing;
-    }
+      return match;
+    };
+
+    const existing = await find();
+    if (existing) return { organization: existing, created: false };
+
     const otherTypeId =
       objectTypeId ?? (await this.objectTypes.resolve('other'))?.id ?? null;
     try {
-      return await this.organizations.save(
+      const organization = await this.organizations.save(
         this.organizations.create({
           name,
           districtKey,
@@ -951,15 +1096,40 @@ export class DevicesService {
           isArchived: false,
         }),
       );
+      return { organization, created: true };
     } catch (error) {
       if (!isUniqueViolation(error)) throw error;
       const raced = await find();
       if (!raced) throw error;
-      return raced;
+      return { organization: raced, created: false };
     }
   }
 
-  private async toRow(device: DeviceWithJoins): Promise<DeviceRow> {
+  /** Tuman katalogini bir marta o'qiydigan kesh (`CatalogLookup`). */
+  private catalogLookup(): CatalogLookup {
+    const cache = new Map<string, Promise<CatalogEntry[]>>();
+    return (districtKey: string) => {
+      let pending = cache.get(districtKey);
+      if (!pending) {
+        pending = this.organizations.find({
+          where: { districtKey },
+          select: {
+            id: true,
+            name: true,
+            isArchived: true,
+            objectTypeId: true,
+          },
+        });
+        cache.set(districtKey, pending);
+      }
+      return pending;
+    };
+  }
+
+  private async toRow(
+    device: DeviceWithJoins,
+    catalog: CatalogLookup = this.catalogLookup(),
+  ): Promise<DeviceRow> {
     const allDistricts = await this.districts.all();
     const byId = (id: string | null | undefined) =>
       allDistricts.find((item) => item.id === id) ?? null;
@@ -989,13 +1159,49 @@ export class DevicesService {
       !org && device.reportedObjectType
         ? await this.objectTypes.resolve(device.reportedObjectType)
         : null;
-    const suggestInstitution =
-      !org && !boiler && device.reportedInstitution
-        ? device.reportedInstitution
+    /*
+     * ⚠️⚠️ MUASSASA TAKLIFI — panelda muassasa BO'SH bo'lsa (kotyolga ulangan
+     * qurilmada ham: unda kotyolning bo'sh muassasasi to'ldiriladi).
+     * Ilgari `!boiler` sharti tufayli ulangan qurilmada obyekt turi taklif
+     * qilinib, muassasa umuman taklif qilinmasdi (2026-11-23,
+     * `esp32-0070077c641c`: reported «MBSI», suggestion.institution = null).
+     *
+     * Katalogda mos yozuv bo'lmasa ham taklif chiqadi — «yangi muassasa: …».
+     * Hech narsa AVTOMATIK yaratilmaydi: faqat admin «Tasdiqlash» bossa.
+     */
+    const reportedName = !org
+      ? sanitizeReportedText(device.reportedInstitution, 180)
+      : null;
+    const institutionDistrict = effectiveDistrict ?? suggestDistrict;
+    let institutionMatch: NonNullable<
+      DeviceRow['suggestion']
+    >['institutionMatch'] = null;
+    if (reportedName) {
+      const { status, match } = institutionDistrict
+        ? matchInstitution(await catalog(institutionDistrict.key), reportedName)
+        : { status: 'new' as const, match: null };
+      const matchType = match?.objectTypeId
+        ? await this.objectTypes.byId(match.objectTypeId)
         : null;
+      institutionMatch = {
+        status,
+        name: match?.name ?? reportedName,
+        organizationId: match?.id ?? null,
+        districtName: institutionDistrict?.name ?? null,
+        objectTypeName: matchType?.name ?? suggestType?.name ?? null,
+      };
+    }
     const hasSuggestion = Boolean(
-      suggestDistrict || suggestType || suggestInstitution,
+      suggestDistrict || suggestType || institutionMatch,
     );
+    const suggestionTarget: 'device' | 'boiler' = boiler ? 'boiler' : 'device';
+    const canConfirm =
+      institutionMatch?.status === 'archived'
+        ? Boolean(suggestDistrict && !boiler)
+        : boiler
+          ? institutionMatch !== null
+          : Boolean(suggestDistrict) ||
+            (institutionMatch !== null && institutionDistrict !== null);
 
     const lastOta = device.lastOtaEvent ?? null;
     const online =
@@ -1050,7 +1256,12 @@ export class DevicesService {
             objectType: suggestType
               ? { code: suggestType.code, name: suggestType.name }
               : null,
-            institution: suggestInstitution,
+            institution: institutionMatch
+              ? institutionSuggestionLabel(institutionMatch)
+              : null,
+            institutionMatch,
+            target: suggestionTarget,
+            canConfirm,
           }
         : null,
       reported: {

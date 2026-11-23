@@ -1,6 +1,9 @@
 import { DeviceType } from '../common/constants/enums';
 import {
   extractReportedProfile,
+  institutionSuggestionLabel,
+  matchInstitution,
+  normalizeInstitutionName,
   normalizeObjectTypeKey,
   parseHumidity,
   parseDeviceType,
@@ -224,5 +227,103 @@ describe('extractRoomSamples — xona moduli', () => {
 
   it('xona ma‘lumoti yo‘q — manba yo‘q', () => {
     expect(extractRoomSamples({ temperature_c: 60 }).source).toBeUndefined();
+  });
+});
+
+/**
+ * ⚠️ 2026-11-23: plata «MBSI» deb yuborgan, panelda muassasa bo'sh —
+ * taklif umuman chiqmasdi. Taklif katalogda yozuv bo'lmasa ham chiqishi,
+ * nomlar esa tutuq belgisi / harf / bo'shliq farqiga qaramay mos kelishi
+ * kerak (aks holda tasdiqlash katalogga dublikat qo'shardi).
+ */
+describe('normalizeInstitutionName', () => {
+  it('katta-kichik harf, tutuq belgisi turlari va ortiqcha bo‘shliq', () => {
+    const variants = [
+      "Bo'ston 3-bog'cha",
+      'Bo‘ston 3-bog‘cha',
+      'Boʻston 3-bogʻcha',
+      'Bo`ston  3-BOG`CHA ',
+      'BO’STON 3-bog’cha',
+    ];
+    const keys = new Set(variants.map(normalizeInstitutionName));
+    expect(keys.size).toBe(1);
+  });
+});
+
+describe('matchInstitution', () => {
+  const catalog = [
+    { id: '1', name: 'Bo‘ston 3-bog‘cha', isArchived: false },
+    { id: '2', name: '12-maktab', isArchived: true },
+    { id: '3', name: '7-maktab', isArchived: true },
+    { id: '4', name: '7-Maktab', isArchived: false },
+  ];
+
+  it('mavjud yozuv — normallashtirilgan nom bo‘yicha', () => {
+    expect(matchInstitution(catalog, "bo'ston  3-BOG'CHA")).toEqual({
+      status: 'existing',
+      match: catalog[0],
+    });
+  });
+
+  it('katalog bo‘sh yoki mos yozuv yo‘q — `new`', () => {
+    expect(matchInstitution([], 'MBSI')).toEqual({
+      status: 'new',
+      match: null,
+    });
+    expect(matchInstitution(catalog, 'MBSI').status).toBe('new');
+  });
+
+  it('faqat arxivlangani bor — `archived` (qayta tiriltirilmaydi)', () => {
+    expect(matchInstitution(catalog, '12-MAKTAB')).toEqual({
+      status: 'archived',
+      match: catalog[1],
+    });
+  });
+
+  it('arxivlangan va faol bir xil nomda — FAOLI olinadi', () => {
+    expect(matchInstitution(catalog, '7-maktab').match?.id).toBe('4');
+  });
+});
+
+describe('institutionSuggestionLabel', () => {
+  it('yangi muassasa — spetsifikatsiyadagi matn', () => {
+    expect(
+      institutionSuggestionLabel({
+        name: 'MBSI',
+        status: 'new',
+        districtName: 'Baliqchi tumani',
+        objectTypeName: 'Maktab',
+      }),
+    ).toBe('yangi muassasa: MBSI (Baliqchi tumani, Maktab)');
+  });
+
+  it('tuman yoki tur noma‘lum — matn baribir tushunarli', () => {
+    expect(
+      institutionSuggestionLabel({
+        name: 'MBSI',
+        status: 'new',
+        districtName: null,
+        objectTypeName: null,
+      }),
+    ).toBe('yangi muassasa: MBSI (tuman noma’lum)');
+  });
+
+  it('katalogdagi va arxivlangan yozuv', () => {
+    expect(
+      institutionSuggestionLabel({
+        name: '12-maktab',
+        status: 'existing',
+        districtName: 'Asaka tumani',
+        objectTypeName: 'Maktab',
+      }),
+    ).toBe('katalogdan: 12-maktab (Asaka tumani, Maktab)');
+    expect(
+      institutionSuggestionLabel({
+        name: '12-maktab',
+        status: 'archived',
+        districtName: 'Asaka tumani',
+        objectTypeName: null,
+      }),
+    ).toBe('arxivlangan muassasa: 12-maktab — katalogda tiklang');
   });
 });

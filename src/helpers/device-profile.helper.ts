@@ -112,6 +112,65 @@ export function normalizeInstitutionName(raw: string): string {
     .trim();
 }
 
+/** Plata aytgan muassasa nomi katalogdagi qaysi yozuvga to'g'ri keladi. */
+export type InstitutionMatchStatus = 'existing' | 'archived' | 'new';
+
+/**
+ * KATALOGDAN NOM BO'YICHA TOPISH — tuman ichidagi yozuvlar orasidan.
+ *
+ * ⚠️ Solishtirish `normalizeInstitutionName` bilan: «MBSI», «mbsi »,
+ * «Bo'ston 3-bog'cha» va «Bo‘ston  3-BOG‘CHA» — bitta muassasa. SQL'dagi
+ * `LOWER(name) = LOWER(:name)` tutuq belgisi farqini ushlamasdi va
+ * tasdiqlashda katalogga dublikat qo'shilardi.
+ *
+ * ⚠️ Arxivlanmagan yozuv ustun: bir xil nomli arxivlangan va faol yozuv
+ * bo'lsa — faoli. Faqat arxivlangani bo'lsa — `archived` (u qayta
+ * tiriltirilmaydi va yangisi ham yaratilmaydi: admin ongli arxivlagan).
+ */
+export function matchInstitution<
+  T extends { name: string; isArchived: boolean },
+>(
+  catalog: readonly T[],
+  rawName: string,
+): { status: InstitutionMatchStatus; match: T | null } {
+  const key = normalizeInstitutionName(rawName);
+  if (!key) return { status: 'new', match: null };
+  const hits = catalog.filter(
+    (row) => normalizeInstitutionName(row.name) === key,
+  );
+  const active = hits.find((row) => !row.isArchived);
+  if (active) return { status: 'existing', match: active };
+  if (hits.length > 0) return { status: 'archived', match: hits[0] };
+  return { status: 'new', match: null };
+}
+
+/**
+ * TAKLIF MATNI — panelda «Muassasa» ustunida ko'rinadi.
+ *
+ *   • new      → `yangi muassasa: MBSI (Baliqchi tumani, Maktab)`
+ *   • existing → `katalogdan: MBSI (Baliqchi tumani, Maktab)`
+ *   • archived → `arxivlangan muassasa: MBSI — katalogda tiklang`
+ *
+ * ⚠️ «yangi» so'zi ATAYLAB matnda: admin «Tasdiqlash» bosilganda katalogga
+ * YANGI yozuv qo'shilishini oldindan ko'rishi kerak — nom platadan keladi
+ * va unda xato yoki keraksiz matn bo'lishi mumkin.
+ */
+export function institutionSuggestionLabel(input: {
+  name: string;
+  status: InstitutionMatchStatus;
+  districtName: string | null;
+  objectTypeName: string | null;
+}): string {
+  if (input.status === 'archived') {
+    return `arxivlangan muassasa: ${input.name} — katalogda tiklang`;
+  }
+  const context = [input.districtName ?? 'tuman noma’lum', input.objectTypeName]
+    .filter(Boolean)
+    .join(', ');
+  const prefix = input.status === 'existing' ? 'katalogdan' : 'yangi muassasa';
+  return `${prefix}: ${input.name} (${context})`;
+}
+
 /**
  * OBYEKT TURI KALITI — «Kataloglar → Obyekt turlari» dagi mashina kodi.
  * ⚠️ Kichik harfga o'tkaziladi (`School` = `school`); ruxsat etilmagan
