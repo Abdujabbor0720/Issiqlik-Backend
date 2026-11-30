@@ -71,6 +71,10 @@ export class IncidentNotifierService {
    *
    * @param responsibleUsers obyekt javobgarlarining panel hisoblari
    *   (`RESPONSIBLE` auditoriyasi uchun; hodisa yaratilganda muhrlanadi).
+   * @param onlyUserIds faqat shu hisoblarga (kech biriktirilgan mas'ul).
+   *   ⚠️ Busiz auditoriyaning HAMMASIGA qayta yuborilardi: xabarni avval
+   *   eskalatsiya darajasida olgan mas'ul AYNI hodisa uchun 0-darajada
+   *   ikkinchi «yangi XAVF» ni ko'rardi.
    */
   async notify(
     incident: Incident,
@@ -78,6 +82,7 @@ export class IncidentNotifierService {
       level: number;
       audiences: NotifyAudience[];
       responsibleUsers?: Recipient[];
+      onlyUserIds?: readonly string[];
       reason: string;
     },
   ): Promise<NotifyResult> {
@@ -101,6 +106,12 @@ export class IncidentNotifierService {
       if (gap) result.gaps.push(gap);
 
       for (const recipient of recipients) {
+        if (
+          input.onlyUserIds &&
+          !input.onlyUserIds.includes(recipient.userId)
+        ) {
+          continue;
+        }
         if (seen.has(recipient.userId)) continue;
         seen.add(recipient.userId);
         rows.push({

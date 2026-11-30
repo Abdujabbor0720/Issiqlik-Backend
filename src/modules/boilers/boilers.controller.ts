@@ -18,6 +18,7 @@ import {
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
 import { RawResponse } from '../../common/decorators/raw-response.decorator';
 import { IdParamDto } from '../../common/dto/id-param.dto';
+import { BoilerAccountabilityService } from './boiler-accountability.service';
 import { BoilersService } from './boilers.service';
 import { BoilersExportService } from './boilers-export.service';
 import {
@@ -34,6 +35,7 @@ export class BoilersController {
   constructor(
     private readonly service: BoilersService,
     private readonly exporter: BoilersExportService,
+    private readonly accountability: BoilerAccountabilityService,
   ) {}
 
   @Get()
@@ -64,6 +66,16 @@ export class BoilersController {
   @RequirePermissions(PERMISSIONS.BOILERS_VIEW)
   findOne(@Param() params: IdParamDto, @CurrentUser() user: AuthUser) {
     return this.service.findOne(params.id, user);
+  }
+
+  @Get(':id/accountability')
+  @RequirePermissions(PERMISSIONS.BOILERS_VIEW)
+  @ApiOperation({
+    summary:
+      'Kotyolga kim javob beradi: tuman mas‘uli, obyekt javobgari, DXSH firma, muassasa va boshqarma',
+  })
+  accountabilityOf(@Param() params: IdParamDto, @CurrentUser() user: AuthUser) {
+    return this.accountability.forBoiler(params.id, user);
   }
 
   @Post()

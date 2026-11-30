@@ -430,8 +430,69 @@ export class IncidentEngineService implements OnModuleInit, OnModuleDestroy {
     await this.safely('yuborilmagan xabarlar qayta yuborilmadi', () =>
       this.retryInitialNotifications(filter),
     );
+    await this.safely('yangi tuman mas‘uliga xabar yetkazilmadi', () =>
+      this.notifyLateDistrictResponsibles(filter),
+    );
 
     return report;
+  }
+
+  /**
+   * KECH YARATILGAN TUMAN MAS'ULI — hali FAOL XAVFlar unga ham boradi.
+   *
+   * ⚠️⚠️ Xabar hodisa OCHILGANDA yuboriladi va qabul qiluvchilar o'sha
+   * paytdagi hisoblardan olinadi. Tumanga mas'ul keyin biriktirilsa (yangi
+   * hisob, boshqa tumandan ko'chirilgan, qayta faollashtirilgan), u XAVF
+   * ro'yxatida faol hodisalarni ko'rardi-yu, qo'ng'iroqchasi bo'sh turardi
+   * — viloyat esa o'sha hodisalar bo'yicha bildirishnoma olib turibdi.
+   *
+   * ⚠️ Faqat dastlabki yuborishi BO'LGAN hodisalar (`notified` tarixi):
+   * yuborilmaganini `retryInitialNotifications` butun auditoriyaga
+   * yuboradi, bu yerda ikkinchi marta yuborilmaydi.
+   *
+   * ⚠️ Takror yo'q: shu hodisa bo'yicha BIRORTA xabari bor mas'ul
+   * tanlanmaydi, yozuv esa `(hodisa, foydalanuvchi, daraja)` yagona
+   * kaliti bilan himoyalangan.
+   */
+  private async notifyLateDistrictResponsibles(
+    filter: string[] | null,
+  ): Promise<void> {
+    const rows = await this.dataSource.query<
+      Array<{ incident_id: string; user_ids: string[] }>
+    >(
+      `SELECT i.id AS incident_id, array_agg(u.id) AS user_ids
+         FROM incidents i
+         JOIN users u
+           ON u.role = 'operator' AND u.is_active AND u.district_id = i.district_id
+        WHERE i.status IN ('new', 'acknowledged', 'in_progress')
+          AND ($1::uuid[] IS NULL OR i.boiler_id = ANY($1::uuid[]))
+          AND EXISTS (SELECT 1 FROM incident_events e
+                       WHERE e.incident_id = i.id AND e.type = 'notified')
+          AND NOT EXISTS (SELECT 1 FROM incident_notifications n
+                           WHERE n.incident_id = i.id AND n.user_id = u.id)
+        GROUP BY i.id`,
+      [filter],
+    );
+    if (rows.length === 0) return;
+
+    const incidents = await this.incidents.find({
+      where: { id: In(rows.map((row) => row.incident_id)) },
+    });
+    const usersByIncident = new Map(
+      rows.map((row) => [row.incident_id, row.user_ids]),
+    );
+    for (const incident of incidents) {
+      await this.safely(
+        `XAVF №${incident.number}: yangi tuman mas‘uliga xabar`,
+        () =>
+          this.notifier.notify(incident, {
+            level: 0,
+            audiences: [NotifyAudience.DISTRICT],
+            onlyUserIds: usersByIncident.get(incident.id) ?? [],
+            reason: 'keyin biriktirilgan tuman mas‘uli',
+          }),
+      );
+    }
   }
 
   /**
