@@ -33,6 +33,11 @@ import {
 } from './responsible.entities';
 import { Room, RoomReading } from './room.entity';
 import { SystemSetting } from './system-setting.entity';
+import {
+  TelegramChat,
+  TelegramLink,
+  TelegramOutbox,
+} from './telegram.entities';
 import { TelemetryReading } from './telemetry-reading.entity';
 import { User } from './user.entity';
 
@@ -85,6 +90,11 @@ export const ENTITIES = [
   IncidentEvent,
   IncidentNotification,
   EscalationRule,
+  // ─── Telegram bildirishnomalari ───
+  // ⚠️ `TelegramChat` link va outbox'dan OLDIN: ikkalasi unga `FK` bilan bog'lanadi.
+  TelegramChat,
+  TelegramLink,
+  TelegramOutbox,
 ];
 
 export {
@@ -117,6 +127,9 @@ export {
   Room,
   RoomReading,
   SystemSetting,
+  TelegramChat,
+  TelegramLink,
+  TelegramOutbox,
   TelemetryReading,
   User,
 };

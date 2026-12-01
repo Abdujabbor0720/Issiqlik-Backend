@@ -56,6 +56,40 @@ export class AuthService {
   ) {}
 
   async login(dto: LoginDto, meta: RequestMeta): Promise<LoginResult> {
+    const user = await this.verifyCredentials(dto.login, dto.password, meta);
+    await this.users.update(user.id, { lastLoginAt: new Date() });
+
+    const authUser = this.toAuthUser(user);
+    const tokens = await this.issueTokens(user, meta);
+
+    await this.audit.log({
+      actor: authUser,
+      action: AuditAction.LOGIN,
+      entityName: 'User',
+      entityId: user.id,
+      summary: `${user.fullName} tizimga kirdi`,
+      ipAddress: meta.ip ?? null,
+    });
+
+    return { ...tokens, user: authUser };
+  }
+
+  /**
+   * LOGIN + PAROL TEKSHIRUVI — panel ham, Telegram bot ham SHU yo'ldan o'tadi.
+   *
+   * ⚠️⚠️ Kechiktirish (`lockedUntil`), noto'g'ri urinishlar hisobi va audit
+   * BITTA joyda. Bot o'z tekshiruvini yozsa, parolni bot orqali cheklovsiz
+   * tanlab ko'rish mumkin bo'lardi — panel formasi esa bundan bexabar qolardi.
+   *
+   * @returns parol xeshisiz foydalanuvchi.
+   * @throws UnauthorizedException — matni foydalanuvchiga ko'rsatish mumkin.
+   */
+  async verifyCredentials(
+    login: string,
+    password: string,
+    meta: RequestMeta & { channel?: string } = {},
+  ): Promise<User> {
+    const via = meta.channel ? ` (${meta.channel})` : '';
     /*
      * ⚠️ `passwordHash` ATAYLAB tanlanadi (`addSelect`): entity'da u
      * `select: false` — ya'ni boshqa hech bir so'rovda baza bo'ylab
@@ -69,14 +103,21 @@ export class AuthService {
     const user = await this.users
       .createQueryBuilder('user')
       .addSelect('user.passwordHash')
-      .where('LOWER(user.login) = LOWER(:login)', { login: dto.login })
+      .where('LOWER(user.login) = LOWER(:login)', { login })
       .getOne();
 
     if (!user) {
       await this.audit.log({
         action: AuditAction.LOGIN_FAILED,
         entityName: 'User',
-        summary: `Noma'lum login: ${dto.login}`,
+        /*
+         * ⚠️ Bot orqali kelgan noma'lum login OCHIQ yozilmaydi: suhbatda
+         * odam ba'zan login o'rniga parolni yuboradi va u audit jurnaliga
+         * tushib qolardi. Panel formasi xulqi o'zgarmaydi.
+         */
+        summary: meta.channel
+          ? `Noma'lum login (${login.length} belgi)${via}`
+          : `Noma'lum login: ${login}`,
         ipAddress: meta.ip ?? null,
       });
       // ⚠️ «Login topilmadi» DEYILMAYDI: aks holda forma qaysi
@@ -93,9 +134,9 @@ export class AuthService {
       );
     }
 
-    const matches = await bcrypt.compare(dto.password, user.passwordHash);
+    const matches = await bcrypt.compare(password, user.passwordHash);
     if (!matches) {
-      await this.registerFailure(user, meta);
+      await this.registerFailure(user, meta, via);
       throw new UnauthorizedException('Login yoki parol noto‘g‘ri');
     }
 
@@ -105,25 +146,15 @@ export class AuthService {
       );
     }
 
-    await this.users.update(user.id, {
-      failedAttempts: 0,
-      lockedUntil: null,
-      lastLoginAt: new Date(),
-    });
-
-    const authUser = this.toAuthUser(user);
-    const tokens = await this.issueTokens(user, meta);
-
-    await this.audit.log({
-      actor: authUser,
-      action: AuditAction.LOGIN,
-      entityName: 'User',
-      entityId: user.id,
-      summary: `${user.fullName} tizimga kirdi`,
-      ipAddress: meta.ip ?? null,
-    });
-
-    return { ...tokens, user: authUser };
+    if (user.failedAttempts !== 0 || user.lockedUntil) {
+      await this.users.update(user.id, {
+        failedAttempts: 0,
+        lockedUntil: null,
+      });
+    }
+    // ⚠️ Xesh obyektdan olib tashlanadi — chaqiruvchi uni tasodifan qaytarmasin.
+    delete (user as Partial<User>).passwordHash;
+    return user;
   }
 
   /**
@@ -254,7 +285,11 @@ export class AuthService {
     };
   }
 
-  private async registerFailure(user: User, meta: RequestMeta): Promise<void> {
+  private async registerFailure(
+    user: User,
+    meta: RequestMeta,
+    via = '',
+  ): Promise<void> {
     const attempts = user.failedAttempts + 1;
     const lockedUntil =
       attempts >= LOCK_AFTER_ATTEMPTS
@@ -270,7 +305,7 @@ export class AuthService {
       action: AuditAction.LOGIN_FAILED,
       entityName: 'User',
       entityId: user.id,
-      summary: `Noto‘g‘ri parol (${attempts}-urinish): ${user.login}`,
+      summary: `Noto‘g‘ri parol (${attempts}-urinish): ${user.login}${via}`,
       ipAddress: meta.ip ?? null,
     });
   }

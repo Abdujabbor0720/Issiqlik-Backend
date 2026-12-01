@@ -26,3 +26,12 @@ process.env.PUBLIC_BASE_URL = 'https://issiqlik-api.yaxshihayot.uz';
 process.env.FIRMWARE_DIR = mkdtempSync(join(tmpdir(), 'issiqlik-e2e-fw-'));
 process.env.DB_LOGGING = 'false';
 process.env.THROTTLE_LIMIT = '10000';
+/*
+ * ⚠️⚠️ TESTLAR HAQIQIY TELEGRAM BOTIGA HECH QACHON ULANMAYDI: `.env` da
+ * token bo'lsa, test ishchi botning yangilanishlarini «o'g'irlab» (bitta
+ * token — bitta `getUpdates`), prod'dagi bot 409 bilan to'xtab qolardi.
+ * Bot testi (`telegram.e2e-spec.ts`) o'zining soxta serverini beradi.
+ */
+process.env.TELEGRAM_BOT_TOKEN = '';
+process.env.TELEGRAM_API_URL = '';
+process.env.TELEGRAM_PANEL_URL = '';

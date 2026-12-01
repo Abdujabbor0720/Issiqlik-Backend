@@ -93,6 +93,33 @@ export class CreateResponsibleDto {
   @MaxLength(500)
   @IsOptional()
   note?: string | null;
+
+  /*
+   * ⚠️ TELEGRAM — IXTIYORIY. Bo'sh bo'lsa bot raqam bo'yicha ULAMAYDI
+   * (xizmat telefoniga solishtirilmaydi); shakl serverda normallashtiriladi
+   * (`readTelegramIdentity`).
+   */
+  @ApiPropertyOptional({
+    example: '+998 90 123 45 67',
+    description: 'Shaxsning Telegram’dagi raqami (ixtiyoriy)',
+  })
+  @Transform(toNullable)
+  @ValidateIf((_object, value) => value !== null)
+  @IsString()
+  @MaxLength(32)
+  @IsOptional()
+  telegramPhone?: string | null;
+
+  @ApiPropertyOptional({
+    example: '@ali_valiyev',
+    description: 'Telegram username (ixtiyoriy)',
+  })
+  @Transform(toNullable)
+  @ValidateIf((_object, value) => value !== null)
+  @IsString()
+  @MaxLength(64)
+  @IsOptional()
+  telegramUsername?: string | null;
 }
 
 /**

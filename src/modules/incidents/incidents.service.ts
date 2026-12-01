@@ -342,6 +342,13 @@ export class IncidentsService {
 
     const updated = await this.incidents.findOneByOrFail({ id });
     this.notifier.broadcast(updated, action, await this.notifiedUsers(id));
+    if (action === 'resolve' || action === 'reopen') {
+      await this.notifier.followUp(
+        updated,
+        action === 'resolve' ? 'resolved' : 'reopened',
+        note ?? null,
+      );
+    }
     return this.detail(id, actor);
   }
 

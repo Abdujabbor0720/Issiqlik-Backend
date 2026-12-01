@@ -20,11 +20,22 @@ import { Agency } from '../../database/entities/catalog.entities';
 import { District } from '../../database/entities/district.entity';
 import { User } from '../../database/entities/user.entity';
 import { AuditService } from '../audit/audit.service';
+import {
+  TelegramLinksService,
+  type TelegramLinkView,
+} from '../telegram/telegram-links.service';
+import {
+  readTelegramIdentity,
+  telegramIdentityKey,
+} from '../telegram/telegram-subject-identity';
 import type {
   CreateUserDto,
   UpdateUserDto,
   UserQueryDto,
 } from './dto/user.dto';
+
+/** Panelga qaytadigan foydalanuvchi — Telegram ulanish holati bilan. */
+export type UserView = User & { telegram: TelegramLinkView | null };
 
 @Injectable()
 export class UsersService {
@@ -37,9 +48,10 @@ export class UsersService {
     @InjectRepository(RefreshToken)
     private readonly tokens: Repository<RefreshToken>,
     private readonly audit: AuditService,
+    private readonly telegram: TelegramLinksService,
   ) {}
 
-  async list(query: UserQueryDto): Promise<PaginatedResult<User>> {
+  async list(query: UserQueryDto): Promise<PaginatedResult<UserView>> {
     const qb = this.repo
       .createQueryBuilder('user')
       .leftJoin('user.district', 'district')
@@ -70,23 +82,30 @@ export class UsersService {
     }
 
     const [items, total] = await qb.getManyAndCount();
-    return new PaginatedResult(items, total, query.page, query.limit);
+    return new PaginatedResult(
+      await this.withTelegram(items),
+      total,
+      query.page,
+      query.limit,
+    );
   }
 
-  async findOne(id: string): Promise<User> {
+  async findOne(id: string): Promise<UserView> {
     const user = await this.repo.findOne({
       where: { id },
       relations: { district: true, agency: true },
     });
     if (!user) throw new NotFoundException('Foydalanuvchi topilmadi');
-    return user;
+    const [view] = await this.withTelegram([user]);
+    return view;
   }
 
-  async create(dto: CreateUserDto, actor: AuthUser): Promise<User> {
+  async create(dto: CreateUserDto, actor: AuthUser): Promise<UserView> {
     this.assertCanAssignRole(actor, dto.role);
     await this.assertLoginFree(dto.login);
     this.assertDistrictRule(dto.role, dto.districtId ?? null);
     await this.assertAgencyRule(dto.role, dto.agencyId ?? null);
+    const telegram = readTelegramIdentity(dto);
 
     const user = this.repo.create({
       login: dto.login,
@@ -98,6 +117,8 @@ export class UsersService {
       email: dto.email ?? null,
       phone: dto.phone ?? null,
       position: dto.position ?? null,
+      telegramPhone: telegram.telegramPhone ?? null,
+      telegramUsername: telegram.telegramUsername ?? null,
       isActive: true,
     });
 
@@ -110,16 +131,28 @@ export class UsersService {
       summary: `Foydalanuvchi yaratildi: ${saved.fullName} (${saved.login})`,
       after: { login: saved.login, role: saved.role },
     });
+    // ⚠️ Botni allaqachon ochgan bo'lsa — darhol ulanadi (xato formani buzmaydi).
+    await this.telegram.afterSubjectSaved(
+      { kind: 'user', id: saved.id },
+      { identityChanged: true, actor },
+    );
     return this.findOne(saved.id);
   }
 
-  async update(id: string, dto: UpdateUserDto, actor: AuthUser): Promise<User> {
+  async update(
+    id: string,
+    dto: UpdateUserDto,
+    actor: AuthUser,
+  ): Promise<UserView> {
+    // ⚠️ `telegram` (holat) ustun emas — `save()` uni e'tiborsiz qoldiradi.
     const user = await this.findOne(id);
     const before = {
       role: user.role,
       isActive: user.isActive,
       login: user.login,
     };
+    const telegram = readTelegramIdentity(dto);
+    const identityBefore = telegramIdentityKey(user);
 
     if (dto.login && dto.login !== user.login) {
       await this.assertLoginFree(dto.login);
@@ -167,6 +200,7 @@ export class UsersService {
       phone: dto.phone !== undefined ? dto.phone : user.phone,
       position: dto.position !== undefined ? dto.position : user.position,
       isActive: dto.isActive !== undefined ? dto.isActive : user.isActive,
+      ...telegram,
     });
 
     const saved = await this.repo.save(user);
@@ -183,7 +217,36 @@ export class UsersService {
       before,
       after: { role: saved.role, isActive: saved.isActive, login: saved.login },
     });
+    /*
+     * ⚠️ Raqam/username o'zgarsa — eski kimlik bilan qilingan ulanish
+     * uziladi (eski raqam egasi xabar olishda davom etmasin), yangisi
+     * botni ochgan bo'lsa darhol ulanadi.
+     */
+    await this.telegram.afterSubjectSaved(
+      { kind: 'user', id: saved.id },
+      {
+        identityChanged: telegramIdentityKey(saved) !== identityBefore,
+        actor,
+      },
+    );
     return this.findOne(saved.id);
+  }
+
+  /**
+   * TELEGRAM'NI UZISH — admin. ⚠️ Huquq tahrirlash bilan AYNI
+   * (`assertCanManage`): o'zidan yuqori hisobning bildirishnomasini
+   * o'chirib qo'yib bo'lmaydi.
+   */
+  async unlinkTelegram(id: string, actor: AuthUser): Promise<void> {
+    const user = await this.findOne(id);
+    this.assertCanManage(actor, user);
+    const removed = await this.telegram.unlinkSubject(
+      { kind: 'user', id },
+      actor,
+    );
+    if (!removed) {
+      throw new NotFoundException('Bu hisob Telegram’ga ulanmagan');
+    }
   }
 
   async resetPassword(
@@ -252,7 +315,7 @@ export class UsersService {
       name: string;
       shortName: string;
       kind: string;
-      responsibles: User[];
+      responsibles: UserView[];
     }>
   > {
     const [districts, users] = await Promise.all([
@@ -268,8 +331,8 @@ export class UsersService {
      * EMAS: 16 ta tuman uchun 16 ta so'rov — bu «N+1» va u sahifa
      * ochilish vaqtini bekorga uzaytirardi. Ikkala jadval ham kichik.
      */
-    const byDistrict = new Map<string, User[]>();
-    for (const user of users) {
+    const byDistrict = new Map<string, UserView[]>();
+    for (const user of await this.withTelegram(users)) {
       if (!user.districtId) continue;
       const list = byDistrict.get(user.districtId) ?? [];
       list.push(user);
@@ -287,6 +350,20 @@ export class UsersService {
   }
 
   // ───────────────── ichki ─────────────────
+
+  /**
+   * ⚠️ Holat BITTA so'rov bilan (ro'yxat uchun «N+1» emas). Telegram chat
+   * id javobga CHIQMAYDI — faqat usul, sana va username.
+   */
+  private async withTelegram(users: User[]): Promise<UserView[]> {
+    const links = await this.telegram.statusMap(
+      'user',
+      users.map((user) => user.id),
+    );
+    return users.map((user) =>
+      Object.assign(user, { telegram: links.get(user.id) ?? null }),
+    );
+  }
 
   /**
    * ⚠️⚠️ HUQUQ OSHIRISHNING OLDINI OLADI: foydalanuvchi O'ZIDAN

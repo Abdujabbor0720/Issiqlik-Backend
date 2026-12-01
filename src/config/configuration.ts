@@ -132,6 +132,25 @@ export interface AppConfig {
    * ortida o'nlab–yuzlab plata bitta tashqi IP bilan chiqadi.
    */
   deviceRateLimit: { perDevicePerMinute: number; perIpPerMinute: number };
+
+  /**
+   * TELEGRAM BOT — mas'ullarga XAVF bildirishnomasi.
+   *
+   * ⚠️ `botToken` BO'SH bo'lsa bot BUTUNLAY o'chiq (sukut): panel
+   * ogohlantirishlari avvalgidek ishlaydi, Telegram navbatiga hech narsa
+   * yozilmaydi. Token hech qachon jurnalga yoki javobga chiqmaydi.
+   */
+  telegram: {
+    botToken: string;
+    /** Bot API manzili (o'z Bot API serveri bo'lsa). */
+    apiUrl: string;
+    /**
+     * «Panelda ochish» tugmasi uchun frontend manzili. Berilmasa —
+     * `CORS_ORIGINS` dagi birinchi manzil. Faqat `https://` bo'lsa
+     * tugma qo'yiladi (Telegram boshqasini rad etadi).
+     */
+    panelUrl: string;
+  };
 }
 
 export default (): AppConfig => ({
@@ -230,5 +249,17 @@ export default (): AppConfig => ({
       process.env.DEVICE_IP_RATE_LIMIT_PER_MIN ?? '1000',
       10,
     ),
+  },
+
+  telegram: {
+    botToken: (process.env.TELEGRAM_BOT_TOKEN ?? '').trim(),
+    apiUrl: (
+      (process.env.TELEGRAM_API_URL ?? '').trim() || 'https://api.telegram.org'
+    ).replace(/\/+$/, ''),
+    panelUrl: (
+      (process.env.TELEGRAM_PANEL_URL ?? '').trim() ||
+      (process.env.CORS_ORIGINS ?? '').split(',')[0]?.trim() ||
+      ''
+    ).replace(/\/+$/, ''),
   },
 });

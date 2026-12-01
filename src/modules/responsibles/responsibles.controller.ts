@@ -80,6 +80,14 @@ export class ResponsiblesController {
     return this.service.update(params.id, dto, actor);
   }
 
+  @Delete(':id/telegram')
+  @RequirePermissions(PERMISSIONS.RESPONSIBLES_MANAGE)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Telegram bildirishnomalarini uzish' })
+  unlinkTelegram(@Param() params: IdParamDto, @CurrentUser() actor: AuthUser) {
+    return this.service.unlinkTelegram(params.id, actor);
+  }
+
   @Post(':id/assignments')
   @RequirePermissions(PERMISSIONS.RESPONSIBLES_MANAGE)
   @ApiOperation({ summary: 'Muassasa yoki obyektga biriktirish' })

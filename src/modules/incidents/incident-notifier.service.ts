@@ -20,6 +20,7 @@ import {
 import { User } from '../../database/entities/user.entity';
 import { AuditService } from '../audit/audit.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { TelegramNotifyService } from '../telegram/telegram-notify.service';
 
 /** Tizim nomidan yozilgan tarix va audit yorlig'i. */
 export const SYSTEM_ACTOR_LABEL = 'Tizim (avtomatik)';
@@ -35,6 +36,8 @@ export interface NotifyResult {
   byAudience: Partial<Record<NotifyAudience, number>>;
   /** «Kimga yuborilmadi» — jim bo'shliqlar. */
   gaps: string[];
+  /** Telegram navbatiga qo'shilgan xabarlar (bot o'chiq bo'lsa 0). */
+  telegram: number;
 }
 
 /**
@@ -51,6 +54,11 @@ export interface NotifyResult {
  *
  * ⚠️ Bir odam bir nechta auditoriyaga tushsa (masalan, javobgar ham, tuman
  * mas'uli ham) — BITTA xabar, birinchi (eng yaqin) auditoriya bilan.
+ *
+ * ⚠️⚠️ TELEGRAM — AYNI QABUL QILUVCHILARGA QO'SHIMCHA KANAL: panel xabari
+ * HOZIR yozilgan foydalanuvchilar + hodisaga muhrlangan javobgar shaxslar
+ * (panel hisobi bo'lmasa ham — ular aynan Telegram orqali biladi).
+ * Telegram xatosi panel xabarini to'xtatmaydi (`TelegramNotifyService`).
  */
 @Injectable()
 export class IncidentNotifierService {
@@ -64,6 +72,7 @@ export class IncidentNotifierService {
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly realtime: RealtimeGateway,
     private readonly audit: AuditService,
+    private readonly telegram: TelegramNotifyService,
   ) {}
 
   /**
@@ -86,7 +95,12 @@ export class IncidentNotifierService {
       reason: string;
     },
   ): Promise<NotifyResult> {
-    const result: NotifyResult = { sent: 0, byAudience: {}, gaps: [] };
+    const result: NotifyResult = {
+      sent: 0,
+      byAudience: {},
+      gaps: [],
+      telegram: 0,
+    };
     const seen = new Set<string>();
     const rows: Array<{
       incidentId: string;
@@ -132,7 +146,15 @@ export class IncidentNotifierService {
         .into(IncidentNotification)
         .values(rows)
         .orIgnore()
-        .returning(['id', 'user_id', 'audience'])
+        /*
+         * ⚠️⚠️ XUSUSIYAT nomlari (`userId`), ustun nomi (`user_id`) EMAS:
+         * TypeORM bu ro'yxatni entity xususiyatlari bo'yicha qidiradi va
+         * topilmaganini JIMGINA tashlab yuboradi. Ilgari `user_id` yozilgan
+         * edi — natijada jonli bildirishnoma `undefined` ga ketar, tarixdagi
+         * «kimga yuborildi» ro'yxati doim bo'sh qolardi. Natija qatorlari
+         * baribir ustun nomi bilan keladi (`row.user_id`).
+         */
+        .returning(['id', 'userId', 'audience'])
         .execute();
       inserted = (insert.raw ?? []) as typeof inserted;
     }
@@ -153,11 +175,29 @@ export class IncidentNotifierService {
       });
     }
 
+    /*
+     * ⚠️ Javobgar shaxslar — faqat `RESPONSIBLE` auditoriyasi so'ralganda va
+     * «faqat shu hisoblarga» (`onlyUserIds`) cheklovi YO'Q bo'lganda: kech
+     * biriktirilgan tuman mas'uliga xabar javobgarlarga takror ketmasin.
+     */
+    result.telegram = await this.telegram.incidentAlert(incident, {
+      level: input.level,
+      userIds: inserted.map((row) => row.user_id),
+      responsibleIds:
+        input.audiences.includes(NotifyAudience.RESPONSIBLE) &&
+        !input.onlyUserIds
+          ? (incident.responsibleSnapshot ?? []).map(
+              (snapshot) => snapshot.responsibleId,
+            )
+          : [],
+    });
+
     await this.addEvent(incident.id, IncidentEventType.NOTIFIED, {
       payload: {
         level: input.level,
         reason: input.reason,
         sent: result.sent,
+        telegram: result.telegram,
         byAudience: result.byAudience,
         gaps: result.gaps,
         recipients: rows
@@ -176,14 +216,34 @@ export class IncidentNotifierService {
       summary:
         `XAVF №${incident.number}: ogohlantirish yuborildi (${input.reason}) — ` +
         `${result.sent} ta qabul qiluvchi` +
+        (result.telegram ? `, Telegram: ${result.telegram}` : '') +
         (result.gaps.length ? `; bo‘shliq: ${result.gaps.join('; ')}` : ''),
-      after: { level: input.level, byAudience: result.byAudience },
+      after: {
+        level: input.level,
+        byAudience: result.byAudience,
+        telegram: result.telegram,
+      },
     });
 
     if (result.gaps.length > 0) {
       this.logger.warn(`XAVF №${incident.number}: ${result.gaps.join('; ')}`);
     }
     return result;
+  }
+
+  /**
+   * «BARTARAF ETILDI» / «QAYTA OCHILDI» — Telegram'da ogohlantirish olganlarga.
+   *
+   * ⚠️ Panelda bu holat jonli yangilanish (`broadcast`) bilan ko'rinadi;
+   * Telegram'da esa xabar olgan odam «hal bo'ldimi» degan savolga javobni
+   * faqat shu xabardan oladi — usiz u bekorga yo'lga chiqishi mumkin.
+   */
+  followUp(
+    incident: Incident,
+    kind: 'resolved' | 'reopened',
+    note: string | null,
+  ): Promise<number> {
+    return this.telegram.incidentFollowUp(incident, kind, note);
   }
 
   /** Auditoriya bo'yicha FAOL qabul qiluvchilar. */

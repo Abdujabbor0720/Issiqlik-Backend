@@ -32,6 +32,15 @@ import {
   type ObjectScope,
 } from '../access/object-access.service';
 import { AuditService } from '../audit/audit.service';
+import { formatPhone } from '../telegram/telegram-identity';
+import {
+  TelegramLinksService,
+  type TelegramLinkView,
+} from '../telegram/telegram-links.service';
+import {
+  readTelegramIdentity,
+  telegramIdentityKey,
+} from '../telegram/telegram-subject-identity';
 import type {
   CreateAssignmentDto,
   CreateResponsibleDto,
@@ -74,6 +83,14 @@ export interface ResponsibleView {
   email: string | null;
   /** Telefon va email niqoblanganmi (`responsibles.contacts` yo'q). */
   contactsMasked: boolean;
+  /**
+   * Telegram raqami (`998901234567`) — ixtiyoriy. ⚠️ Kontakt: ruxsatsiz
+   * foydalanuvchiga niqoblangan, username esa `null`.
+   */
+  telegramPhone: string | null;
+  telegramUsername: string | null;
+  /** Telegram ulanish holati (`null` — ulanmagan). */
+  telegram: TelegramLinkView | null;
   district: { id: string; name: string } | null;
   user: { id: string; login: string } | null;
   isActive: boolean;
@@ -117,6 +134,7 @@ export class ResponsiblesService {
     private readonly dataSource: DataSource,
     private readonly access: ObjectAccessService,
     private readonly audit: AuditService,
+    private readonly telegram: TelegramLinksService,
   ) {}
 
   // ════════════════════════ O'qish ════════════════════════
@@ -260,6 +278,7 @@ export class ResponsiblesService {
       dto.districtId ?? null,
     );
     if (dto.userId) await this.assertLinkableUser(dto.userId, null);
+    const telegram = readTelegramIdentity(dto);
 
     let saved: ResponsiblePerson;
     try {
@@ -273,6 +292,8 @@ export class ResponsiblesService {
           districtId,
           userId: dto.userId ?? null,
           note: dto.note ?? null,
+          telegramPhone: telegram.telegramPhone ?? null,
+          telegramUsername: telegram.telegramUsername ?? null,
           isActive: true,
         }),
       );
@@ -287,6 +308,11 @@ export class ResponsiblesService {
       entityId: saved.id,
       summary: `Javobgar shaxs qo‘shildi: ${saved.fullName} (${saved.position})`,
     });
+    // ⚠️ Botni allaqachon ochgan bo'lsa — darhol ulanadi (xato formani buzmaydi).
+    await this.telegram.afterSubjectSaved(
+      { kind: 'responsible', id: saved.id },
+      { identityChanged: true, actor },
+    );
     return this.findOne(saved.id, actor);
   }
 
@@ -300,6 +326,8 @@ export class ResponsiblesService {
     await this.assertCanManagePerson(actor, person);
 
     const before = this.auditShape(person);
+    const telegram = readTelegramIdentity(dto);
+    const identityBefore = telegramIdentityKey(person);
     if (dto.districtId !== undefined) {
       person.districtId = await this.resolveDistrictForWrite(
         actor,
@@ -317,6 +345,7 @@ export class ResponsiblesService {
     if (dto.email !== undefined) person.email = dto.email;
     if (dto.note !== undefined) person.note = dto.note;
     if (dto.isActive !== undefined) person.isActive = dto.isActive;
+    Object.assign(person, telegram);
 
     try {
       await this.persons.save(person);
@@ -333,7 +362,35 @@ export class ResponsiblesService {
       before,
       after: this.auditShape(person),
     });
+    /*
+     * ⚠️ Raqam/username o'zgarsa — eski kimlik bilan qilingan ulanish
+     * uziladi, yangisi botni ochgan bo'lsa darhol ulanadi.
+     */
+    await this.telegram.afterSubjectSaved(
+      { kind: 'responsible', id },
+      {
+        identityChanged: telegramIdentityKey(person) !== identityBefore,
+        actor,
+      },
+    );
     return this.findOne(id, actor);
+  }
+
+  /**
+   * TELEGRAM'NI UZISH — admin / tuman mas'uli. ⚠️ Huquq tahrirlash bilan
+   * AYNI (`assertCanManagePerson`): boshqa tuman shaxsiga tegib bo'lmaydi.
+   */
+  async unlinkTelegram(id: string, actor: AuthUser): Promise<void> {
+    const person = await this.persons.findOne({ where: { id } });
+    if (!person) throw new NotFoundException('Javobgar shaxs topilmadi');
+    await this.assertCanManagePerson(actor, person);
+    const removed = await this.telegram.unlinkSubject(
+      { kind: 'responsible', id },
+      actor,
+    );
+    if (!removed) {
+      throw new NotFoundException('Bu javobgar Telegram’ga ulanmagan');
+    }
   }
 
   /**
@@ -664,26 +721,27 @@ export class ResponsiblesService {
     const ids = persons.map((person) => person.id);
     const scope = knownScope ?? (await this.access.resolve(user));
 
-    const [assignmentRows, districts, users] = await Promise.all([
-      this.dataSource.query<
-        Array<{
-          id: string;
-          responsible_id: string;
-          organization_id: string | null;
-          org_name: string | null;
-          org_district_key: string | null;
-          org_agency_id: string | null;
-          boiler_id: string | null;
-          boiler_district_id: string | null;
-          boiler_org_agency_id: string | null;
-          boiler_lot: string | null;
-          boiler_org: string | null;
-          responsibility_type: ResponsibilityType;
-          is_primary: boolean;
-          note: string | null;
-        }>
-      >(
-        `SELECT a.id, a.responsible_id, a.organization_id, o.name AS org_name,
+    const [assignmentRows, districts, users, telegramLinks] = await Promise.all(
+      [
+        this.dataSource.query<
+          Array<{
+            id: string;
+            responsible_id: string;
+            organization_id: string | null;
+            org_name: string | null;
+            org_district_key: string | null;
+            org_agency_id: string | null;
+            boiler_id: string | null;
+            boiler_district_id: string | null;
+            boiler_org_agency_id: string | null;
+            boiler_lot: string | null;
+            boiler_org: string | null;
+            responsibility_type: ResponsibilityType;
+            is_primary: boolean;
+            note: string | null;
+          }>
+        >(
+          `SELECT a.id, a.responsible_id, a.organization_id, o.name AS org_name,
                 o.district_key AS org_district_key, o.agency_id AS org_agency_id,
                 a.boiler_id, b.district_id AS boiler_district_id,
                 bo.agency_id AS boiler_org_agency_id,
@@ -695,16 +753,18 @@ export class ResponsiblesService {
            LEFT JOIN organizations bo ON bo.id = b.organization_id
           WHERE a.responsible_id = ANY($1::uuid[])
           ORDER BY a.is_primary DESC, a.created_at ASC`,
-        [ids],
-      ),
-      this.districts.find({ select: { id: true, name: true } }),
-      this.users.find({
-        where: persons
-          .filter((person) => person.userId)
-          .map((person) => ({ id: person.userId as string })),
-        select: { id: true, login: true },
-      }),
-    ]);
+          [ids],
+        ),
+        this.districts.find({ select: { id: true, name: true } }),
+        this.users.find({
+          where: persons
+            .filter((person) => person.userId)
+            .map((person) => ({ id: person.userId as string })),
+          select: { id: true, login: true },
+        }),
+        this.telegram.statusMap('responsible', ids),
+      ],
+    );
 
     const districtNames = new Map(districts.map((d) => [d.id, d.name]));
     const userLogins = new Map(users.map((u) => [u.id, u.login]));
@@ -744,6 +804,16 @@ export class ResponsiblesService {
         phone: showContacts ? person.phone : (maskPhone(person.phone) ?? ''),
         email: showContacts ? person.email : maskEmail(person.email),
         contactsMasked: !showContacts,
+        telegramPhone: showContacts
+          ? person.telegramPhone
+          : maskPhone(
+              person.telegramPhone ? formatPhone(person.telegramPhone) : null,
+            ),
+        telegramUsername: showContacts ? person.telegramUsername : null,
+        telegram: this.telegramView(
+          telegramLinks.get(person.id) ?? null,
+          showContacts,
+        ),
         district: person.districtId
           ? {
               id: person.districtId,
@@ -906,6 +976,15 @@ export class ResponsiblesService {
         `Bu hisob boshqa javobgarga bog‘langan: ${linked.fullName}`,
       );
     }
+  }
+
+  /** ⚠️ Kontakt ruxsatisiz — Telegram username/ismi ko'rsatilmaydi. */
+  private telegramView(
+    link: TelegramLinkView | null,
+    showContacts: boolean,
+  ): TelegramLinkView | null {
+    if (!link || showContacts) return link;
+    return { ...link, username: null, firstName: null };
   }
 
   private mapUnique(error: unknown): unknown {

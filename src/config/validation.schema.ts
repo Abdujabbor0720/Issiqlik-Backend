@@ -189,6 +189,39 @@ export const validationSchema = Joi.object({
   DO_SECRET_KEY: Joi.string().allow('').optional(),
   DO_BUCKET_NAME: Joi.string().allow('').optional(),
   DO_BUCKET_PUBLIC_BASE_URL: Joi.string().allow('').optional(),
+
+  /*
+   * ⚠️⚠️ TELEGRAM BOT — IXTIYORIY. Bo'sh bo'lsa bot o'chiq, qolgan tizim
+   * avvalgidek ishlaydi. To'ldirilsa — @BotFather bergan SHAKLDA bo'lishi
+   * shart (`123456789:AA...`): xato nusxalangan token bilan server «bot
+   * ishlayapti» deb turib, hech kimga xabar yubormasdi.
+   */
+  TELEGRAM_BOT_TOKEN: Joi.string()
+    .allow('')
+    .pattern(/^\d{5,20}:[A-Za-z0-9_-]{30,80}$/)
+    .default('')
+    .messages({
+      'string.pattern.base':
+        'TELEGRAM_BOT_TOKEN @BotFather bergan ko‘rinishda bo‘lishi kerak: 123456789:AAE...',
+    }),
+  /*
+   * ⚠️ Token shu manzilga yuboriladi. `http://` faqat shu serverning
+   * o'zidagi Bot API serveri uchun (127.0.0.1 / localhost) — aks holda
+   * token tarmoqda ochiq matn bo'lib ketardi.
+   */
+  TELEGRAM_API_URL: Joi.string()
+    .allow('')
+    .uri({ scheme: ['http', 'https'] })
+    .pattern(/^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$))/)
+    .default('')
+    .messages({
+      'string.pattern.base':
+        'TELEGRAM_API_URL https:// bo‘lishi kerak (http:// faqat 127.0.0.1 / localhost uchun)',
+    }),
+  TELEGRAM_PANEL_URL: Joi.string()
+    .allow('')
+    .uri({ scheme: ['http', 'https'] })
+    .default(''),
 })
   // ⚠️ Chegaralar tartibi TEKSHIRILADI: `faol < o'rta` bo'lib qolsa, hamma
   // kotyol bir vaqtning o'zida ikki holatga tushardi va dashboard'dagi

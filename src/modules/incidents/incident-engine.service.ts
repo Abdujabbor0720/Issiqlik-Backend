@@ -1014,6 +1014,8 @@ export class IncidentEngineService implements OnModuleInit, OnModuleDestroy {
       'reopened',
       await this.notifiedUsers(fresh.id),
     );
+    // ⚠️ «Bartaraf etildi» xabarini Telegram'da olganlar qaytganini ham bilsin.
+    await this.notifier.followUp(fresh, 'reopened', note);
     return true;
   }
 
@@ -1065,11 +1067,14 @@ export class IncidentEngineService implements OnModuleInit, OnModuleDestroy {
       after: { status: IncidentStatus.RESOLVED, resolution: 'auto' },
     });
     incident.status = IncidentStatus.RESOLVED;
+    incident.resolvedAt = now;
+    incident.resolution = 'auto';
     this.notifier.broadcast(
       incident,
       'resolved',
       await this.notifiedUsers(incident.id),
     );
+    await this.notifier.followUp(incident, 'resolved', verdict.reason);
     return true;
   }
 

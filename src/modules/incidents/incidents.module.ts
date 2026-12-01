@@ -17,6 +17,7 @@ import { AlertsModule } from '../alerts/alerts.module';
 import { GeoModule } from '../geo/geo.module';
 import { MonitoringModule } from '../monitoring/monitoring.module';
 import { ResponsiblesModule } from '../responsibles/responsibles.module';
+import { TelegramModule } from '../telegram/telegram.module';
 import { EscalationRulesService } from './escalation-rules.service';
 import { IncidentEngineService } from './incident-engine.service';
 import { IncidentNotifierService } from './incident-notifier.service';
@@ -52,6 +53,8 @@ import { IncidentsService } from './incidents.service';
     GeoModule,
     MonitoringModule,
     ResponsiblesModule,
+    // ⚠️ Telegram — qo'shimcha kanal; u XAVF modulini import QILMAYDI (halqa yo'q).
+    TelegramModule,
   ],
   controllers: [IncidentsController],
   providers: [

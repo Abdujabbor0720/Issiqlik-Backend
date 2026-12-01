@@ -89,6 +89,14 @@ export class UsersController {
     return this.service.resetPassword(params.id, dto.newPassword, actor);
   }
 
+  @Delete(':id/telegram')
+  @RequirePermissions(PERMISSIONS.USERS_UPDATE)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Telegram bildirishnomalarini uzish' })
+  unlinkTelegram(@Param() params: IdParamDto, @CurrentUser() actor: AuthUser) {
+    return this.service.unlinkTelegram(params.id, actor);
+  }
+
   @Delete(':id')
   @RequirePermissions(PERMISSIONS.USERS_DELETE)
   @HttpCode(HttpStatus.NO_CONTENT)

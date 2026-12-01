@@ -9,6 +9,7 @@ import {
 } from '../../database/entities/responsible.entities';
 import { User } from '../../database/entities/user.entity';
 import { AccessModule } from '../access/access.module';
+import { TelegramModule } from '../telegram/telegram.module';
 import { ResponsiblesController } from './responsibles.controller';
 import { ResponsiblesService } from './responsibles.service';
 
@@ -23,6 +24,7 @@ import { ResponsiblesService } from './responsibles.service';
       User,
     ]),
     AccessModule,
+    TelegramModule,
   ],
   controllers: [ResponsiblesController],
   providers: [ResponsiblesService],

@@ -46,6 +46,31 @@ export class User extends BaseEntity {
   @Column({ type: 'varchar', length: 120, nullable: true })
   position!: string | null;
 
+  /**
+   * TELEGRAM RAQAMI — ixtiyoriy, normallashtirilgan (`998901234567`).
+   *
+   * ⚠️ Xizmat telefoni (`phone`) bilan solishtirilMAYDI: bot faqat admin
+   * ANIQ kiritgan raqamni taniydi. Aks holda umumiy idora raqami bir necha
+   * odamni bitta akkauntga ulardi, admin «Uzish» i esa keyingi /start da
+   * bekor bo'lib qolardi (`telegram-links.service.ts`).
+   */
+  @Column({
+    type: 'varchar',
+    length: 16,
+    name: 'telegram_phone',
+    nullable: true,
+  })
+  telegramPhone!: string | null;
+
+  /** TELEGRAM USERNAME — ixtiyoriy, kichik harfda, `@` siz. */
+  @Column({
+    type: 'varchar',
+    length: 32,
+    name: 'telegram_username',
+    nullable: true,
+  })
+  telegramUsername!: string | null;
+
   @Column({ type: 'enum', enum: UserRole, default: UserRole.VIEWER })
   role!: UserRole;
 

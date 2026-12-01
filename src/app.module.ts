@@ -31,6 +31,7 @@ import { RealtimeModule } from './modules/realtime/realtime.module';
 import { ResponsiblesModule } from './modules/responsibles/responsibles.module';
 import { RoomsModule } from './modules/rooms/rooms.module';
 import { SettingsModule } from './modules/settings/settings.module';
+import { TelegramModule } from './modules/telegram/telegram.module';
 import { TelemetryModule } from './modules/telemetry/telemetry.module';
 import { UsersModule } from './modules/users/users.module';
 
@@ -128,6 +129,11 @@ import { UsersModule } from './modules/users/users.module';
     MonitoringModule,
     ResponsiblesModule,
     IncidentsModule,
+    /*
+     * ⚠️ Telegram bot — mas'ullarga XAVF xabari (qo'shimcha kanal).
+     * `TELEGRAM_BOT_TOKEN` bo'sh bo'lsa butunlay jim.
+     */
+    TelegramModule,
     JobsModule,
     HealthModule,
   ],

@@ -53,6 +53,28 @@ export class ResponsiblePerson extends BaseEntity {
   email!: string | null;
 
   /**
+   * TELEGRAM RAQAMI — ixtiyoriy, normallashtirilgan (`998901234567`).
+   * ⚠️ Xizmat telefoni (`phone`) bilan solishtirilMAYDI — faqat shu maydon
+   * (`user.entity.ts` dagi izoh bilan AYNI sabab).
+   */
+  @Column({
+    type: 'varchar',
+    length: 16,
+    name: 'telegram_phone',
+    nullable: true,
+  })
+  telegramPhone!: string | null;
+
+  /** TELEGRAM USERNAME — ixtiyoriy, kichik harfda, `@` siz. */
+  @Column({
+    type: 'varchar',
+    length: 32,
+    name: 'telegram_username',
+    nullable: true,
+  })
+  telegramUsername!: string | null;
+
+  /**
    * UY TUMANI — reyestrni tuman mas'uli boshqarishi uchun.
    *
    * ⚠️ `null` — viloyat darajasidagi shaxs (masalan, boshqarma texnigi bir

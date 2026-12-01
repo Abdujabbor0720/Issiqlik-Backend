@@ -10,10 +10,12 @@ import {
   IsUUID,
   MaxLength,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
 import { UserRole } from '../../../common/constants/enums';
 import { PaginationDto } from '../../../common/dto/pagination.dto';
 import {
+  toNullable,
   toOptionalBoolean,
   trim,
   trimLower,
@@ -77,6 +79,33 @@ export class CreateUserDto {
   @MaxLength(120)
   @IsOptional()
   position?: string;
+
+  /*
+   * ⚠️ TELEGRAM — IXTIYORIY. Bo'sh bo'lsa bot raqam bo'yicha ULAMAYDI
+   * (xizmat telefoniga solishtirilmaydi); xato shakl serverda
+   * normallashtirishda rad etiladi (`readTelegramIdentity`).
+   */
+  @ApiPropertyOptional({
+    example: '+998 90 123 45 67',
+    description: 'Xodimning Telegram’dagi raqami (ixtiyoriy)',
+  })
+  @Transform(toNullable)
+  @ValidateIf((_object, value) => value !== null)
+  @IsString()
+  @MaxLength(32)
+  @IsOptional()
+  telegramPhone?: string | null;
+
+  @ApiPropertyOptional({
+    example: '@ali_valiyev',
+    description: 'Telegram username (ixtiyoriy)',
+  })
+  @Transform(toNullable)
+  @ValidateIf((_object, value) => value !== null)
+  @IsString()
+  @MaxLength(64)
+  @IsOptional()
+  telegramUsername?: string | null;
 }
 
 /**

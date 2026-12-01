@@ -158,4 +158,44 @@ describe('validationSchema', () => {
       expect(messages[0]).toContain('taqiqlangan');
     });
   });
+
+  describe('Telegram bot', () => {
+    // ⚠️ Sintetik qiymat — haqiqiy token emas.
+    const TOKEN = `123456789:${'A'.repeat(35)}`;
+
+    it('berilmasa — bot o‘chiq, server ishga tushadi', () => {
+      expect(validate({ ...validEnv(), TELEGRAM_BOT_TOKEN: '' })).toEqual([]);
+    });
+
+    it('@BotFather shaklidagi token qabul qilinadi', () => {
+      expect(validate({ ...validEnv(), TELEGRAM_BOT_TOKEN: TOKEN })).toEqual(
+        [],
+      );
+    });
+
+    it('⚠️ shakli buzuq token — server ishga TUSHMAYDI', () => {
+      for (const value of ['abc', '123456789', TOKEN.slice(0, 20)]) {
+        const messages = validate({
+          ...validEnv(),
+          TELEGRAM_BOT_TOKEN: value,
+        });
+        expect(messages.join(' ')).toContain('TELEGRAM_BOT_TOKEN');
+      }
+    });
+
+    it('⚠️ TELEGRAM_API_URL: http faqat shu serverning o‘zi uchun (token ochiq ketmasin)', () => {
+      expect(
+        validate({
+          ...validEnv(),
+          TELEGRAM_API_URL: 'http://127.0.0.1:8081',
+        }),
+      ).toEqual([]);
+      expect(
+        validate({
+          ...validEnv(),
+          TELEGRAM_API_URL: 'http://bot-api.example.uz',
+        }).join(' '),
+      ).toContain('TELEGRAM_API_URL');
+    });
+  });
 });
