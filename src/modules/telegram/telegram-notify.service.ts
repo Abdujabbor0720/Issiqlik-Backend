@@ -126,11 +126,20 @@ export class TelegramNotifyService {
   ): Promise<number> {
     if (!this.api.enabled) return 0;
     try {
+      /*
+       * ⚠️⚠️ YO'LDAGI XABAR: navbat qatorni ijaraga olib, aynan hozir
+       * yuborayotgan bo'lishi mumkin (`attempts > 0`, xatosiz). Uni bekor
+       * qilib bo'lmaydi (xabar baribir yetadi) — shuning uchun u davom
+       * xabarini ham OLADI. Bekor qilinadi faqat hali olinmagani
+       * (`attempts = 0`); qayta urinishdagilarni esa yuborish paytida
+       * hodisa holati tekshiruvi to'xtatadi (`TelegramOutboxService`).
+       */
       if (kind === 'resolved') {
         await this.dataSource.query(
           `UPDATE telegram_outbox
               SET status = 'failed', last_error = 'hodisa bartaraf etildi', updated_at = now()
-            WHERE incident_id = $1 AND kind = 'incident' AND status = 'pending'`,
+            WHERE incident_id = $1 AND kind = 'incident' AND status = 'pending'
+              AND attempts = 0`,
           [incident.id],
         );
       }
@@ -138,7 +147,9 @@ export class TelegramNotifyService {
         `SELECT DISTINCT o.chat_id
            FROM telegram_outbox o
            JOIN telegram_chats c ON c.id = o.chat_id AND NOT c.is_blocked
-          WHERE o.incident_id = $1 AND o.kind = 'incident' AND o.status = 'sent'
+          WHERE o.incident_id = $1 AND o.kind = 'incident'
+            AND (o.status = 'sent'
+                 OR (o.status = 'pending' AND o.attempts > 0 AND o.last_error IS NULL))
             -- ⚠️ Keyin uzilgan (/chiqish, admin) suhbatga davomi yuborilmaydi.
             AND EXISTS (SELECT 1 FROM telegram_links l WHERE l.chat_id = o.chat_id)`,
         [incident.id],

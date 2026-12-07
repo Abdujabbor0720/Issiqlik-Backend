@@ -70,9 +70,7 @@ export class BoilerImportService {
     files: ImportFiles,
     districtId: string,
     actor: AuthUser,
-  ): Promise<
-    ImportPlan & { result: ImportResult; archived: StoredObject[] }
-  > {
+  ): Promise<ImportPlan & { result: ImportResult; archived: StoredObject[] }> {
     const plan = await this.plan(files, districtId, actor);
     const archived = await this.archive(files, plan.district.code);
     const result = await applyImportPlan(
@@ -147,9 +145,7 @@ export class BoilerImportService {
 
     const main = files.file?.[0];
     if (!main) {
-      throw new BadRequestException(
-        'Qozonxonalar jadvali (.xlsx) yuklanmagan',
-      );
+      throw new BadRequestException('Qozonxonalar jadvali (.xlsx) yuklanmagan');
     }
     assertXlsx(main, 'Qozonxonalar jadvali');
     const devices = files.devices?.[0];
@@ -206,6 +202,7 @@ function displayName(original: string): string {
   return (
     name
       .replace(/[\\/]/g, '_')
+      // eslint-disable-next-line no-control-regex -- boshqaruv belgilari ATAYLAB olib tashlanadi
       .replace(/[\u0000-\u001f\u007f]/g, '')
       .trim()
       .slice(0, 120) || 'jadval.xlsx'

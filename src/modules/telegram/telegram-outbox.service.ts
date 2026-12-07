@@ -67,7 +67,7 @@ const POLL_INTERVAL_MS = 5_000;
  * TELEGRAM YUBORISH NAVBATI.
  *
  * ⚠️⚠️ BIR NECHTA SERVER NUSXASIDA XAVFSIZ: qator `FOR UPDATE SKIP LOCKED`
- * bilan «ijaraga» olinadi (`next_attempt_at` 2 daqiqa oldinga suriladi),
+ * bilan «ijaraga» olinadi (`next_attempt_at` `LEASE` qadar oldinga suriladi),
  * tranzaksiya esa DARHOL yopiladi — HTTP so'rov paytida baza qulfi
  * ushlab turilmaydi. Jarayon xabar o'rtasida yiqilsa, ijara tugagach
  * boshqa nusxa uni qayta oladi.
@@ -233,7 +233,7 @@ export class TelegramOutboxService
         const row = batch[i];
         const pause = await this.deliver(row);
         if (pause > 0) {
-          // ⚠️ 429: qolgan ijaradagilar ham kutadi (2 daqiqa emas — aynan shuncha).
+          // ⚠️ 429: qolgan ijaradagilar ham kutadi (ijara tugashini emas — aynan shuncha).
           await this.release(
             batch.slice(i + 1).map((item) => item.id),
             pause,

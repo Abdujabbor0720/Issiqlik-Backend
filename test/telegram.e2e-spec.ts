@@ -837,5 +837,56 @@ describe('Telegram bildirishnomalari (e2e)', () => {
         telegram.to(LOGIN_CHAT).some((m) => m.text.includes('UZILGANDAN')),
       ).toBe(false);
     });
+
+    it('⚠️ /chiqish dan keyin ODDIY xabar qayta ulamaydi — faqat aniq /start ulaydi', async () => {
+      // LATE_CHAT — javobgar shaxsga RAQAM bilan ulangan (admin raqamni kiritgan).
+      telegram.say(LATE_CHAT, '/chiqish');
+      await telegram.waitText(LATE_CHAT, 'Telegram uzildi');
+      expect((await personView(ids.person)).telegram).toBeNull();
+
+      const before = telegram.to(LATE_CHAT).length;
+      telegram.say(LATE_CHAT, 'salom');
+      await telegram.waitFor(
+        () => telegram.to(LATE_CHAT).length > before,
+        'javob',
+      );
+      expect(telegram.to(LATE_CHAT).at(-1)?.text).toContain(
+        'Telefon raqamni yuborish',
+      );
+      expect((await personView(ids.person)).telegram).toBeNull();
+
+      telegram.say(LATE_CHAT, '/start');
+      await telegram.waitFor(
+        () =>
+          telegram
+            .to(LATE_CHAT)
+            .filter((m) => m.text.includes('Telegram ulandi')).length === 2,
+        'qayta ulanish',
+      );
+      expect((await personView(ids.person)).telegram).toMatchObject({
+        method: 'phone',
+      });
+    });
+
+    it('⚠️ parol kutish muddati O‘TGACH yozilgan buyruq yutilmaydi', async () => {
+      await db.query(
+        `UPDATE telegram_chats
+            SET state = 'await_password', state_login = 'masul.asaka',
+                state_expires_at = now() - interval '1 minute'
+          WHERE chat_id = $1`,
+        [LOGIN_CHAT],
+      );
+      const command = telegram.say(LOGIN_CHAT, '/holat');
+      await telegram.waitText(LOGIN_CHAT, 'Siz hali ulanmagansiz');
+      expect(telegram.deleted).not.toContainEqual({
+        chat_id: String(LOGIN_CHAT),
+        message_id: command,
+      });
+      const [chat] = await db.query(
+        `SELECT state, state_login FROM telegram_chats WHERE chat_id = $1`,
+        [LOGIN_CHAT],
+      );
+      expect(chat).toEqual({ state: null, state_login: null });
+    });
   });
 });

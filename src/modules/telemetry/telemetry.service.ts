@@ -767,6 +767,7 @@ export class TelemetryService {
           `${item.key ?? '?'}=${String(item.value)
             .slice(0, 16)
             // ⚠️ Boshqaruv belgilari (`\n`) jurnalda SOXTA qator yasardi.
+            // eslint-disable-next-line no-control-regex -- aynan shu belgilar almashtiriladi
             .replace(/[\u0000-\u001f\u007f]/g, '?')} (${item.reason})`,
       )
       .join(', ');

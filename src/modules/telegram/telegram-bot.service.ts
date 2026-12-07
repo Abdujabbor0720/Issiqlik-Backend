@@ -6,7 +6,9 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, QueryRunner } from 'typeorm';
+import { Client, type ClientConfig } from 'pg';
+import { DataSource } from 'typeorm';
+import type { PostgresConnectionOptions } from 'typeorm/driver/postgres/PostgresConnectionOptions';
 import { UserRole } from '../../common/constants/enums';
 import type {
   TelegramChatState,
@@ -91,7 +93,7 @@ export class TelegramBotService
   private readonly logger = new Logger(TelegramBotService.name);
   private readonly abort = new AbortController();
   private loop: Promise<void> | null = null;
-  private lockRunner: QueryRunner | null = null;
+  private lockClient: Client | null = null;
   private offset: number | null = null;
   private botUsername: string | null = null;
   private readonly flood = new Map<string, { count: number; since: number }>();
@@ -133,7 +135,7 @@ export class TelegramBotService
      * ⚠️ Oxirgi qayta ishlangan yangilanishlarni TASDIQLASH: aks holda
      * qayta ishga tushganda Telegram ularni qayta yuboradi.
      */
-    if (this.lockRunner && this.offset !== null) {
+    if (this.lockClient && this.offset !== null) {
       await this.api.getUpdates(this.offset, 0).catch(() => undefined);
     }
     await this.releaseLock();
@@ -181,8 +183,13 @@ export class TelegramBotService
 
   private async introduce(): Promise<void> {
     const me = await this.api.getMe(this.abort.signal);
-    this.botUsername = me.username;
     await this.api.deleteWebhook();
+    /*
+     * ⚠️ Faqat webhook o'chirilgandan KEYIN «tanishildi» deb belgilanadi:
+     * oldin belgilansa, `deleteWebhook` dagi bir lahzalik tarmoq xatosi
+     * hech qachon qayta urinilmasdi va bot 409 bilan abadiy aylanardi.
+     */
+    this.botUsername = me.username;
     await this.api.setMyCommands(BOT_COMMANDS).catch((error: unknown) => {
       this.logger.warn(
         `Telegram: buyruqlar menyusi o‘rnatilmadi (${error instanceof Error ? error.message : String(error)})`,
@@ -208,33 +215,64 @@ export class TelegramBotService
         });
       }
       // ⚠️ Qulf ulanishi tirikmi — uzilgan bo'lsa qulf ham yo'qolgan.
-      await this.lockRunner?.query('SELECT 1');
+      if (!this.lockClient) throw new Error('qulf ulanishi uzildi');
+      await this.lockClient.query('SELECT 1');
     }
   }
 
+  /**
+   * QULF — ALOHIDA Postgres ulanishida (umumiy hovuzda EMAS).
+   *
+   * ⚠️⚠️ Sessiya qulfi ulanishga bog'langan: hovuzdagi ulanishda olinsa va
+   * `unlock` yiqilsa, ulanish qulfi bilan hovuzga qaytib, boshqa so'rovlarga
+   * xizmat qilib yurardi — boshqa nusxa esa bot'ni hech qachon ola olmasdi.
+   * Alohida ulanish yopilishi bilan qulf ham bo'shaydi (`unlock` shart emas)
+   * va hovuzning 30 ta ulanishidan biri doimiy band bo'lib turmaydi.
+   */
   private async acquireLock(): Promise<boolean> {
-    if (this.lockRunner) return true;
-    const runner = this.dataSource.createQueryRunner();
-    await runner.connect();
-    const [row] = (await runner.query(
-      `SELECT pg_try_advisory_lock(${POLL_LOCK_SQL}) AS locked`,
-    )) as Array<{ locked: boolean }>;
-    if (!row?.locked) {
-      await runner.release();
-      return false;
+    if (this.lockClient) return true;
+    const options = this.dataSource.options as PostgresConnectionOptions;
+    const client = new Client({
+      host: options.host,
+      port: options.port,
+      user: options.username,
+      password:
+        typeof options.password === 'function'
+          ? await options.password()
+          : options.password,
+      database: options.database,
+      ssl: options.ssl as ClientConfig['ssl'],
+      application_name: 'issiqlik-telegram-poller',
+      connectionTimeoutMillis: 5_000,
+    });
+    // ⚠️ Tinglovchisiz `error` hodisasi butun jarayonni yiqitadi.
+    client.on('error', (error) => {
+      this.logger.warn(`Telegram qulf ulanishi uzildi: ${error.message}`);
+      if (this.lockClient === client) this.lockClient = null;
+    });
+    try {
+      await client.connect();
+      const result = await client.query<{ locked: boolean }>(
+        `SELECT pg_try_advisory_lock(${POLL_LOCK_SQL}) AS locked`,
+      );
+      if (!result.rows[0]?.locked) {
+        await client.end().catch(() => undefined);
+        return false;
+      }
+    } catch (error) {
+      await client.end().catch(() => undefined);
+      throw error;
     }
-    this.lockRunner = runner;
+    this.lockClient = client;
     return true;
   }
 
+  /** ⚠️ Ulanish yopilishi bilan sessiya qulfi ham bo'shaydi. */
   private async releaseLock(): Promise<void> {
-    const runner = this.lockRunner;
-    this.lockRunner = null;
-    if (!runner) return;
-    await runner
-      .query(`SELECT pg_advisory_unlock(${POLL_LOCK_SQL})`)
-      .catch(() => undefined);
-    await runner.release().catch(() => undefined);
+    const client = this.lockClient;
+    this.lockClient = null;
+    if (!client) return;
+    await client.end().catch(() => undefined);
   }
 
   // ════════════════════════ Suhbat ════════════════════════
@@ -269,7 +307,16 @@ export class TelegramBotService
     if (chat.state === 'await_password' && !isCancel(text)) {
       // ⚠️ Stiker/rasm — urinish emas (noto'g'ri parol sifatida sanalmaydi).
       if (!message.text) return this.reply(chat, BOT_TEXT.askPassword);
-      return this.onPassword(chat, message, message.text);
+      /*
+       * ⚠️ Kutish muddati O'TGAN bo'lsa, buyruq — buyruq: odam 11 daqiqadan
+       * keyin qaytib /start yozsa, u «parol» sifatida o'chirilib yutilmasin.
+       * Buyruq bo'lmagan matn esa baribir o'chiriladi (parol bo'lishi mumkin).
+       */
+      if (this.isExpired(chat) && parseCommand(text)) {
+        await this.setState(chat, null);
+      } else {
+        return this.onPassword(chat, message, message.text);
+      }
     }
 
     const command = parseCommand(text);
@@ -298,7 +345,22 @@ export class TelegramBotService
     if (chat.state === 'await_login' && message.text) {
       return this.onLogin(chat, message, text);
     }
-    return this.onStart(chat);
+    return this.onIdle(chat);
+  }
+
+  /**
+   * ODDIY MATN (buyruq emas) — holatni ko'rsatadi, lekin ULAMAYDI.
+   *
+   * ⚠️⚠️ Avtomatik ulash faqat aniq /start da: aks holda /chiqish qilgan
+   * odam keyingi har qanday xabarida (saqlangan username/raqam bilan)
+   * jimgina qayta ulanib, «uzildi» degan javob yolg'on bo'lib qolardi.
+   */
+  private async onIdle(chat: ChatRow): Promise<void> {
+    const subjects = await this.links.subjectsOfChat(chat.id);
+    if (subjects.length > 0) {
+      return this.reply(chat, BOT_TEXT.status(subjects), REMOVE_KEYBOARD);
+    }
+    return this.reply(chat, BOT_TEXT.welcome(chat.firstName), WELCOME_KEYBOARD);
   }
 
   private async onStart(chat: ChatRow): Promise<void> {

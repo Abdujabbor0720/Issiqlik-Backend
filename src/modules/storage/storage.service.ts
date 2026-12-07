@@ -42,9 +42,9 @@ export class StorageService {
     const storage = config.get<StorageConfig>('storage');
     const ready = Boolean(
       storage?.endpoint &&
-        storage.accessKey &&
-        storage.secretKey &&
-        storage.bucket,
+      storage.accessKey &&
+      storage.secretKey &&
+      storage.bucket,
     );
     this.bucket = storage?.bucket ?? '';
     this.client = ready

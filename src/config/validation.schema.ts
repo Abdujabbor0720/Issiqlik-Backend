@@ -236,9 +236,10 @@ export const validationSchema = Joi.object({
       'DO_SECRET_KEY',
       'DO_BUCKET_NAME',
     ] as const;
-    const storageSet = storageKeys.filter((key) =>
-      String((value as Record<string, unknown>)[key] ?? '').trim(),
-    );
+    const storageSet = storageKeys.filter((key) => {
+      const raw = (value as Record<string, unknown>)[key];
+      return typeof raw === 'string' && raw.trim() !== '';
+    });
     if (storageSet.length > 0 && storageSet.length < storageKeys.length) {
       return helpers.message({
         custom: `Fayl arxivi (DO Spaces) qisman sozlangan — ${storageKeys.join(', ')} hammasi berilishi kerak`,
