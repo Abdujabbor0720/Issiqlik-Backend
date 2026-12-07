@@ -1,6 +1,7 @@
 import { Alert } from './alert.entity';
 import { AuditLog } from './audit-log.entity';
 import { Boiler } from './boiler.entity';
+import { BoilerSimulation } from './boiler-simulation.entity';
 import {
   Agency,
   BoilerBrand,
@@ -95,6 +96,8 @@ export const ENTITIES = [
   TelegramChat,
   TelegramLink,
   TelegramOutbox,
+  // ⚠️ Qo'lda boshqariladigan kotyollar — `Boiler` va `Device` dan KEYIN (ikkalasiga `FK`).
+  BoilerSimulation,
 ];
 
 export {
@@ -103,6 +106,7 @@ export {
   AuditLog,
   Boiler,
   BoilerBrand,
+  BoilerSimulation,
   Device,
   District,
   EscalationRule,

@@ -11,6 +11,7 @@ import {
   ROLE_PERMISSIONS,
 } from '../../common/constants/permissions';
 import { Incident } from '../../database/entities/incident.entities';
+import { simulatedBoilerSql } from '../../helpers/simulation.helper';
 import { TelegramApiClient } from './telegram-api.client';
 import {
   BOT_TEXT,
@@ -76,6 +77,7 @@ export class TelegramNotifyService {
       return 0;
     }
     try {
+      if (await this.isSimulated(incident.boilerId)) return 0;
       const chats = await this.recipientChats(
         input.userIds,
         input.responsibleIds,
@@ -126,6 +128,7 @@ export class TelegramNotifyService {
   ): Promise<number> {
     if (!this.api.enabled) return 0;
     try {
+      if (await this.isSimulated(incident.boilerId)) return 0;
       /*
        * ⚠️⚠️ YO'LDAGI XABAR: navbat qatorni ijaraga olib, aynan hozir
        * yuborayotgan bo'lishi mumkin (`attempts > 0`, xatosiz). Uni bekor
@@ -226,6 +229,8 @@ export class TelegramNotifyService {
          SELECT m.incident_id, m.level
            FROM merged m
            JOIN incidents i ON i.id = m.incident_id AND i.status = ANY($2::text[])
+          -- ⚠️ Qo'lda boshqariladigan (sun'iy) kotyolning XAVFi Telegram'ga ketmaydi.
+          WHERE NOT ${simulatedBoilerSql('i.boiler_id')}
           ORDER BY i.detected_at DESC
           LIMIT ${CATCH_UP_LIMIT}`,
         [chatUuid, [...ACTIVE_INCIDENT_STATUSES]],
@@ -340,6 +345,22 @@ export class TelegramNotifyService {
         GROUP BY t.chat_id`,
       [userIds, responsibleIds],
     );
+  }
+
+  /**
+   * QO'LDA BOSHQARILADIGAN (SUN'IY) KOTYOLMI.
+   *
+   * ⚠️⚠️ Uning graduslarini bosh administrator beradi — XAVF panelda
+   * odatdagidek ochiladi, lekin Telegram orqali haqiqiy odamning telefoniga
+   * soxta ogohlantirish BORMAYDI. Haqiqiy plata ulangan bo'lsa — bu shart
+   * o'tmaydi va xabar odatdagidek ketadi (`simulatedBoilerSql`).
+   */
+  private async isSimulated(boilerId: string): Promise<boolean> {
+    const rows = await this.dataSource.query<Array<{ simulated: boolean }>>(
+      `SELECT ${simulatedBoilerSql('$1::uuid')} AS simulated`,
+      [boilerId],
+    );
+    return Boolean(rows[0]?.simulated);
   }
 
   private async districtName(

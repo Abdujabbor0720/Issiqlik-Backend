@@ -383,6 +383,69 @@ export class TelemetryService {
   }
 
   /**
+   * QO'LDA BOSHQARILADIGAN KOTYOLNING O'LCHOVI (`simulation` moduli).
+   *
+   * ⚠️⚠️ Ikkinchi «yozuvchi» EMAS: o'lchov `ingest` dagi AYNI bosqichlardan
+   * o'tadi — `storeReading` → `applyToBoiler` (holat, eskirganlik, bugungi
+   * o'rtacha, ogohlantirish, XAVF, jonli xabar). Alohida yo'l bo'lsa, bir
+   * kuni sun'iy kotyol xaritada bir holatda, kartada boshqasida turardi.
+   *
+   * Autentifikatsiya, plata profili va xona bosqichlari yo'q — plata
+   * serverning o'zida.
+   *
+   * @returns o'lchov yozildimi (takror bo'lsa `false`).
+   */
+  async recordSimulated(input: {
+    deviceUuid: string;
+    deviceCode: string;
+    boilerId: string;
+    inlet: number;
+    outlet: number;
+    at: Date;
+  }): Promise<boolean> {
+    const thresholds = await this.settings.thresholds();
+    const status = resolveBoilerStatus(
+      { temperature: input.outlet, lastReadingAt: input.at, now: input.at },
+      thresholds,
+    );
+    const stored = await this.storeReading({
+      deviceId: input.deviceUuid,
+      boilerId: input.boilerId,
+      temperature: input.outlet,
+      inletTemperature: input.inlet,
+      outletTemperature: input.outlet,
+      probe: ProbeKind.BOTH,
+      status,
+      recordedAt: input.at,
+      measuredAt: null,
+      roomTemperature: null,
+      humidity: null,
+      rawPayload: {
+        deviceId: input.deviceCode,
+        inlet_temperature_c: input.inlet,
+        outlet_temperature_c: input.outlet,
+        source: 'simulation',
+      },
+    });
+    if (!stored) return false;
+
+    await this.devices.update(input.deviceUuid, {
+      lastSeenAt: input.at,
+      readingsCount: (): string => '"readings_count" + 1',
+    });
+    await this.applyToBoiler({
+      boilerId: input.boilerId,
+      inlet: input.inlet,
+      outlet: input.outlet,
+      probe: ProbeKind.BOTH,
+      recordedAt: input.at,
+      now: input.at,
+      thresholds,
+    });
+    return true;
+  }
+
+  /**
    * QAT'IY ORALIQ TEKSHIRUVI (§4): kotyol -55…125 °C, xona -40…80 °C.
    *
    * ⚠️ Yangi proshivka nosoz datchikni o'zi chiqarib tashlaydi (yakka

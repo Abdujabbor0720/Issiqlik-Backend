@@ -31,6 +31,7 @@ import { RealtimeModule } from './modules/realtime/realtime.module';
 import { ResponsiblesModule } from './modules/responsibles/responsibles.module';
 import { RoomsModule } from './modules/rooms/rooms.module';
 import { SettingsModule } from './modules/settings/settings.module';
+import { SimulationModule } from './modules/simulation/simulation.module';
 import { TelegramModule } from './modules/telegram/telegram.module';
 import { TelemetryModule } from './modules/telemetry/telemetry.module';
 import { UsersModule } from './modules/users/users.module';
@@ -135,6 +136,11 @@ import { UsersModule } from './modules/users/users.module';
      */
     TelegramModule,
     JobsModule,
+    /*
+     * ⚠️ Qo'lda boshqarish (sun'iy platalar) — faqat bosh administrator.
+     * O'lchovni telemetriya yo'lidan o'tkazadi; Telegram undan bexabar.
+     */
+    SimulationModule,
     HealthModule,
   ],
   providers: [

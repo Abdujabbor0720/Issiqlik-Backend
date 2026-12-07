@@ -94,6 +94,16 @@ async function feedOnce(): Promise<void> {
     select: { id: true, deviceId: true, boilerId: true },
   });
 
+  // Qo'lda boshqariladigan (sun'iy) platalar — ularni server yozadi.
+  const simulated = new Set(
+    await ds
+      .query<Array<{ device_id: string }>>(
+        'SELECT device_id FROM boiler_simulations',
+      )
+      .then((list) => list.map((row) => row.device_id))
+      .catch(() => [] as string[]),
+  );
+
   const now = new Date();
   let written = 0;
   let skipped = 0;
@@ -105,6 +115,12 @@ async function feedOnce(): Promise<void> {
      * aynan o'sha holatda qoladi va ekrandagi manzara sakrab
      * o'zgarmaydi.
      */
+    /*
+     * ⚠️⚠️ QO'LDA BOSHQARILADIGAN platani server O'ZI yozadi
+     * (`simulation-feed.job.ts`). Bu skript ham yozsa, uning grafigida
+     * nuqtalar ikki baravar bo'lib, graduslar ikki manbadan aralashardi.
+     */
+    if (simulated.has(device.id)) continue;
     const seed = hashToUnit(device.deviceId);
     if (seed < DEAD_RATIO) {
       skipped += 1;
@@ -201,6 +217,15 @@ function intervalSeconds(): number {
 }
 
 async function main(): Promise<void> {
+  /*
+   * ⚠️⚠️ Bu skript HAMMA faol platalarga sun'iy gradus yozadi. Prodda u
+   * haqiqiy platalarning ma'lumotini soxta graduslar bilan aralashtirib,
+   * mas'ullarga yolg'on XAVF xabarlarini yuborardi.
+   */
+  if (process.env.NODE_ENV === 'production') {
+    console.error('✖ NODE_ENV=production — demo oqimi prodda ishlamaydi');
+    process.exit(1);
+  }
   const watch = process.argv.includes('--watch');
   const every = intervalSeconds();
   console.log(

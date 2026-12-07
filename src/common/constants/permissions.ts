@@ -101,6 +101,16 @@ export const PERMISSIONS = {
 
   /** Eskalatsiya muddatlari va qoidalari. */
   ESCALATION_MANAGE: 'escalation.manage',
+
+  /*
+   * QO'LDA BOSHQARISH — sun'iy plata graduslari va aloqasi.
+   *
+   * ⚠️⚠️ FAQAT BOSH ADMINISTRATOR (hech bir rolga qo'lda berilmaydi,
+   * `super_admin` uni `ALL_PERMISSIONS` dan oladi). Bu ruxsat ekranda
+   * ko'rinadigan haroratni BELGILAYDI — u tarqalsa, tuman mas'uli o'z
+   * tumanidagi sovuq kotyolni «faol» qilib qo'ya olardi.
+   */
+  SIMULATION_MANAGE: 'simulation.manage',
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];

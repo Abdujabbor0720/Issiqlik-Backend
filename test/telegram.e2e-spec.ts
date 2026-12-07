@@ -24,7 +24,9 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
 import { configureApp } from '../src/app.setup';
+import { Incident } from '../src/database/entities/incident.entities';
 import { IncidentEngineService } from '../src/modules/incidents/incident-engine.service';
+import { TelegramNotifyService } from '../src/modules/telegram/telegram-notify.service';
 import { TelegramOutboxService } from '../src/modules/telegram/telegram-outbox.service';
 import { resetE2eDatabase } from './e2e-db';
 
@@ -686,6 +688,53 @@ describe('Telegram bildirishnomalari (e2e)', () => {
           telegram.to(chat).filter((m) => m.text.includes('YANGI XAVF')),
         ).toHaveLength(1);
       }
+    });
+
+    it('⚠️ qo‘lda boshqariladigan (sun’iy) kotyolning XAVFi Telegram’ga KETMAYDI', async () => {
+      const notify = app.get(TelegramNotifyService);
+      const incident = await db
+        .getRepository(Incident)
+        .findOneByOrFail({ id: ids.incident });
+      const [device] = await db.query<Array<{ id: string }>>(
+        `SELECT id FROM devices WHERE device_id = $1`,
+        [XONA_ID],
+      );
+      const input = {
+        level: 7,
+        userIds: [ids.operator],
+        responsibleIds: [ids.person],
+      };
+      const queued = async () =>
+        Number(
+          (
+            await db.query<Array<{ n: string }>>(
+              `SELECT count(*) AS n FROM telegram_outbox WHERE dedupe_key LIKE $1`,
+              [`inc:${ids.incident}:L7:%`],
+            )
+          )[0].n,
+        );
+
+      await db.query(
+        `INSERT INTO boiler_simulations
+           (boiler_id, device_id, target_outlet_c, target_inlet_c, current_outlet_c, current_inlet_c)
+         VALUES ($1, $2, 60, 48, 60, 48)`,
+        [ids.boiler, device.id],
+      );
+      try {
+        expect(await notify.incidentAlert(incident, input)).toBe(0);
+        expect(await queued()).toBe(0);
+      } finally {
+        await db.query(`DELETE FROM boiler_simulations WHERE boiler_id = $1`, [
+          ids.boiler,
+        ]);
+      }
+
+      // ⚠️ Nazorat: boshqaruvdan chiqqach AYNI chaqiruv xabarni navbatga qo'yadi.
+      const control = await notify.incidentAlert(incident, input);
+      await db.query(`DELETE FROM telegram_outbox WHERE dedupe_key LIKE $1`, [
+        `inc:${ids.incident}:L7:%`,
+      ]);
+      expect(control).toBeGreaterThan(0);
     });
   });
 

@@ -29,6 +29,7 @@
     "migration:show": "npm run typeorm -- migration:show",
     "schema:drop": "npm run typeorm -- schema:drop",
     "seed": "ts-node -r tsconfig-paths/register src/database/seeds/run-seed.ts",
+    "seed:andijon": "ts-node -r tsconfig-paths/register src/database/seeds/run-seed-andijon.ts",
     "db:setup": "bash scripts/pg-local.sh init && bash scripts/pg-local.sh start",
     "db:reset": "npm run schema:drop && npm run migration:run && npm run seed",
     "simulate": "ts-node -r tsconfig-paths/register scripts/simulate-devices.ts",
