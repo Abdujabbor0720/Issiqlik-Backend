@@ -42,7 +42,7 @@ async function add(): Promise<void> {
   }
   console.log(
     `\n⚑ Qo‘lda boshqarishga qo‘shildi: ${report.simulated.length} ta. ` +
-      'Graduslarni server o‘zi yozadi — panel: Boshqaruv → «Qo‘lda boshqarish».',
+      'Graduslarni server o‘zi yozadi — panel: Sozlamalar → «Boshqarish».',
   );
 }
 

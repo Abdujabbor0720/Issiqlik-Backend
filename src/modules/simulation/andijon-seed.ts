@@ -597,7 +597,7 @@ async function attachSimulation(
         devices.create({
           deviceId: code,
           name: `ESP32 — ${item.baseName}`,
-          note: 'Sun’iy plata — graduslar «Qo‘lda boshqarish» sahifasidan',
+          note: 'Sun’iy plata — graduslar «Sozlamalar → Boshqarish» sahifasidan',
           deviceType: DeviceType.KOTYOL,
           apiKeyHash: sha256(apiKey),
           apiKeyPreview: apiKey.slice(-6),
