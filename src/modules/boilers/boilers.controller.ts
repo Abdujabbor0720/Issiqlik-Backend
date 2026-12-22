@@ -127,7 +127,7 @@ export class BoilersController {
   @RequirePermissions(PERMISSIONS.BOILERS_PURGE)
   @ApiOperation({
     summary:
-      'Butunlay o‘chirish — faqat arxivdagi kotyol (telemetriya va XAVF tarixi bilan)',
+      'Butunlay o‘chirish (telemetriya va XAVF tarixi bilan; platalar bo‘shatiladi)',
   })
   purge(
     @Param() params: IdParamDto,

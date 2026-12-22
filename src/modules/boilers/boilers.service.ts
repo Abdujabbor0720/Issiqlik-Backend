@@ -1,7 +1,6 @@
 import { lotRef } from '../../helpers/boiler-label.helper';
 import {
   BadRequestException,
-  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -371,11 +370,12 @@ export class BoilersService {
   }
 
   /**
-   * BUTUNLAY O'CHIRISH — faqat ARXIVDAGI kotyol (`boilers.purge`).
+   * BUTUNLAY O'CHIRISH (`boilers.purge`) — arxivdagi ham, joriy ham.
    *
-   * ⚠️⚠️ Ikki bosqich ataylab: avval arxivlash (ortga qaytadi), keyin
-   * o'chirish (qaytmaydi). To'g'ridan-to'g'ri o'chirish xato bosilgan
-   * tugma bilan kotyolning butun telemetriya va XAVF tarixini yo'qotardi.
+   * ⚠️⚠️ Biznes qarori (2026-12-22): «arxivlash yonida o'chirish tugmasi,
+   * bir marta tasdiq bilan». Arxivlash shart EMAS — himoya: alohida ruxsat
+   * (faqat bosh administrator) + oynadagi tasdiq, unda nima o'chishi
+   * sonlar bilan ko'rsatiladi.
    *
    * Nima bo'ladi (bitta tranzaksiyada):
    *   • XAVF hodisalari, voqealari va xabarnomalari — o'chadi (ular
@@ -385,31 +385,21 @@ export class BoilersService {
    *   • platalar — O'CHMAYDI, bo'shatiladi (FK SET NULL): qurilma
    *     boshqa kotyolga qayta ulanishi mumkin.
    *
-   * ⚠️ Kotyol qatori `FOR UPDATE` bilan qulflanadi va arxivdaligi QAYTA
-   * tekshiriladi: shu payt boshqa admin uni arxivdan qaytargan bo'lsa,
-   * hech narsa o'chmaydi.
+   * ⚠️ Kotyol qatori `FOR UPDATE` bilan qulflanadi: shu payt kelgan
+   * o'lchov yoki yangi XAVF hodisasi o'chirish tugaguncha kutadi va
+   * `ON DELETE RESTRICT` tranzaksiyani yiqitmaydi.
    */
   async purge(id: string, actor: AuthUser): Promise<BoilerDeleteResult> {
     const boiler = await this.findOne(id, actor);
     assertDistrictAccess(actor, boiler.districtId);
-    if (!boiler.isArchived) {
-      throw new ConflictException(
-        'Avval kotyolni arxivlang — butunlay o‘chirish faqat arxivdan',
-      );
-    }
     const name = lotRef(boiler.lotNumber, boiler.organization?.name);
 
     const result = await this.dataSource.transaction(async (tx) => {
-      const locked = await tx.query<Array<{ is_archived: boolean }>>(
-        `SELECT is_archived FROM boilers WHERE id = $1 FOR UPDATE`,
+      const locked = await tx.query<Array<{ id: string }>>(
+        `SELECT id FROM boilers WHERE id = $1 FOR UPDATE`,
         [id],
       );
       if (locked.length === 0) throw new NotFoundException('Kotyol topilmadi');
-      if (!locked[0].is_archived) {
-        throw new ConflictException(
-          'Kotyol arxivdan qaytarilgan — o‘chirilmadi',
-        );
-      }
       const [{ readings, devices }] = await tx.query<
         Array<{ readings: number; devices: number }>
       >(

@@ -16,7 +16,7 @@ export const PERMISSIONS = {
   BOILERS_DELETE: 'boilers.delete',
   BOILERS_IMPORT: 'boilers.import',
   /*
-   * KOTYOLNI BUTUNLAY O'CHIRISH — faqat ARXIVDAGI kotyol.
+   * KOTYOLNI BUTUNLAY O'CHIRISH (arxivdagi ham, joriy ham).
    *
    * ⚠️⚠️ `boilers.delete` (arxivlash) bilan BOSHQA qaror: arxivni ortga
    * qaytarsa bo'ladi, bu esa telemetriya va XAVF tarixini abadiy o'chiradi.
