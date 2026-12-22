@@ -18,9 +18,15 @@ import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { SettingsService } from '../settings/settings.service';
 import { TelemetryService } from '../telemetry/telemetry.service';
 import {
+  AndijonRemovalBusyError,
+  SIMULATION_FEED_LOCK,
   applyAndijon,
   previewAndijon,
+  previewAndijonRemoval,
+  removeAndijon,
   type AndijonPreview,
+  type AndijonRemovalPlan,
+  type AndijonRemovalReport,
   type AndijonReport,
 } from './andijon-seed';
 import type { UpdateSimulationDto } from './dto/simulation.dto';
@@ -64,6 +70,30 @@ export interface SimulationRow {
   updatedByLabel: string | null;
 }
 
+/**
+ * ANDIJON DEMO MA'LUMOTLARINI OLIB TASHLASH — fon ishi.
+ *
+ * ⚠️ So'rov kutib turmaydi: o'lchovlar yuz minglab bo'lishi mumkin va
+ * nginx 60 soniyada ulanishni uzardi. Holat shu yerda, oyna uni so'rab
+ * turadi; server qayta ishga tushsa holat yo'qoladi, lekin `plan` bazadan
+ * hisoblanadi — qolgani bo'lsa tugma qayta bosiladi (xavfsiz).
+ */
+export interface AndijonRemovalJob {
+  state: 'running' | 'done' | 'failed';
+  startedAt: string;
+  finishedAt: string | null;
+  actorLabel: string;
+  /** Hozirgacha o'chirilgan o'lchovlar — jarayon davomida o'sadi. */
+  readingsDeleted: number;
+  report: AndijonRemovalReport | null;
+  error: string | null;
+}
+
+export interface AndijonRemovalState {
+  plan: AndijonRemovalPlan;
+  job: AndijonRemovalJob | null;
+}
+
 export interface SimulationList {
   items: SimulationRow[];
   thresholds: SimulationThresholds;
@@ -105,7 +135,7 @@ const MIN_INTERVAL_MS = 55_000;
 const MAX_INTERVAL_MS = 75_000;
 /** Server uzoq to'xtab turgan bo'lsa ham asos sakramasin — eng ko'pi 10 daqiqa. */
 const MAX_APPROACH_MS = 10 * 60_000;
-const FEED_LOCK = `hashtext('simulation-feed')`;
+const FEED_LOCK = SIMULATION_FEED_LOCK;
 
 const num = (value: string | null): number | null =>
   value === null || value === undefined ? null : Number(value);
@@ -145,6 +175,7 @@ const SELECT_ROWS = `
 export class SimulationService {
   private readonly logger = new Logger(SimulationService.name);
   private seeding = false;
+  private removal: AndijonRemovalJob | null = null;
 
   constructor(
     @InjectRepository(BoilerSimulation)
@@ -447,6 +478,11 @@ export class SimulationService {
     if (this.seeding) {
       throw new ConflictException('Obyektlar hozir qo‘shilmoqda — kuting');
     }
+    if (this.removal?.state === 'running') {
+      throw new ConflictException(
+        'Demo ma’lumotlar hozir olib tashlanmoqda — kuting',
+      );
+    }
     this.seeding = true;
     try {
       const report = await applyAndijon(this.dataSource, {
@@ -476,6 +512,77 @@ export class SimulationService {
       return report;
     } finally {
       this.seeding = false;
+    }
+  }
+
+  // ─────────────────── Andijon demo ma'lumotlarini olib tashlash ───────────────────
+
+  /** Nima o'chadi / nima qoladi (bazadan) + oxirgi ishning holati. */
+  async andijonRemoval(): Promise<AndijonRemovalState> {
+    return {
+      plan: await previewAndijonRemoval(this.dataSource),
+      job: this.removal,
+    };
+  }
+
+  /**
+   * FONDA BOSHLASH — darhol qaytadi, natija `andijonRemoval()` da.
+   *
+   * ⚠️ Qo'shish bilan bir vaqtda ishlamaydi: yarmi yozilgan obyekt yarmi
+   * o'chirilib qolardi.
+   */
+  startAndijonRemoval(actor: AuthUser): AndijonRemovalJob {
+    if (this.seeding) {
+      throw new ConflictException('Obyektlar hozir qo‘shilmoqda — kuting');
+    }
+    if (this.removal?.state === 'running') {
+      throw new ConflictException(
+        'Demo ma’lumotlar hozir olib tashlanmoqda — kuting',
+      );
+    }
+    const job: AndijonRemovalJob = {
+      state: 'running',
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      actorLabel: actorLabel(actor),
+      readingsDeleted: 0,
+      report: null,
+      error: null,
+    };
+    this.removal = job;
+    void this.runAndijonRemoval(job, actor);
+    return job;
+  }
+
+  private async runAndijonRemoval(
+    job: AndijonRemovalJob,
+    actor: AuthUser,
+  ): Promise<void> {
+    try {
+      job.report = await removeAndijon(
+        this.dataSource,
+        { userId: actor.id, label: actorLabel(actor) },
+        { onProgress: (deleted) => (job.readingsDeleted = deleted) },
+      );
+      job.readingsDeleted = job.report.readings;
+      job.state = 'done';
+      this.logger.log(
+        `Andijon demo olib tashlandi: ${job.report.boilersRemoved.length} qozonxona, ` +
+          `${job.report.devices} plata, ${job.report.readings} o‘lchov ` +
+          `(${job.actorLabel})`,
+      );
+    } catch (error) {
+      job.state = 'failed';
+      job.error =
+        error instanceof AndijonRemovalBusyError
+          ? error.message
+          : 'Olib tashlash yakunlanmadi — qayta urinib ko‘ring';
+      this.logger.error(
+        'Andijon demo olib tashlash yiqildi',
+        error instanceof Error ? error.stack : String(error),
+      );
+    } finally {
+      job.finishedAt = new Date().toISOString();
     }
   }
 

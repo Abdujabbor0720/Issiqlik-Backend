@@ -18,13 +18,15 @@
  * grafikda aralashardi.
  */
 import { randomBytes, createHash } from 'node:crypto';
-import { In, type DataSource } from 'typeorm';
+import { In, type DataSource, type EntityManager } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import {
+  AuditAction,
   BoilerStatus,
   DeviceType,
   ProbeKind,
 } from '../../common/constants/enums';
+import { AuditLog } from '../../database/entities/audit-log.entity';
 import { Boiler } from '../../database/entities/boiler.entity';
 import { BoilerSimulation } from '../../database/entities/boiler-simulation.entity';
 import { Organization } from '../../database/entities/catalog.entities';
@@ -43,7 +45,6 @@ import {
 import {
   applyImportPlan,
   buildImportPlan,
-  rollbackImport,
   type ImportActor,
   type ImportPlan,
   type ParsedSheet,
@@ -813,80 +814,463 @@ function buildHistory(input: {
   return { points, currentStatus, statusChangedAt, todayAvg };
 }
 
-// ───────────────────────── Olib tashlash (faqat CLI) ─────────────────────────
+// ───────────────────────── Olib tashlash ─────────────────────────
 
 /**
- * ANDIJON DEMO OBYEKTLARINI OLIB TASHLASH — sun'iy platalar (o'lchovlari
- * bilan), ular ochgan XAVF hodisalari, keyin Excel importni orqaga
- * qaytarish yo'li bilan qozonxona va muassasalar.
+ * Sun'iy o'lchov sikli (`SimulationService.feed`) shu qulf ostida ishlaydi.
+ * Olib tashlash ham uni oladi: sikl yarmida qolgan o'lchov o'chirilayotgan
+ * plataga yozilib qolmasin.
+ */
+export const SIMULATION_FEED_LOCK = `hashtext('simulation-feed')`;
+
+/** Ikki nusxa (tugma + CLI, yoki ikki server) bir vaqtda o'chirmasin. */
+const REMOVAL_LOCK = `hashtext('andijon-demo-remove')`;
+
+/** Excel import bilan AYNI qulf (`boiler-import.core.ts`). */
+const IMPORT_LOCK = `hashtext('import-qozonxonalar')`;
+
+/** O'lchovlar bo'lib-bo'lib o'chiriladi — bitta ulkan DELETE jadvalni uzoq qulflardi. */
+const READING_DELETE_BATCH = 5000;
+
+export type AndijonKeptReason =
+  /** Demodan OLDIN bor edi (haqiqiy) — faqat demo plata uziladi. */
+  | 'existing'
+  /** Demo yaratgan, lekin keyin haqiqiy plata yoki o'lchov kelgan. */
+  | 'real_data';
+
+export interface AndijonRemovalPlan {
+  district: string;
+  /** O'chiriladigan demo qozonxonalar — shu kod yaratgan. */
+  boilersRemoved: Array<{ id: string; name: string }>;
+  /** QOLADIGAN qozonxonalar: ulardan faqat demo plata uziladi. */
+  boilersKept: Array<{ id: string; name: string; reason: AndijonKeptReason }>;
+  organizationsRemoved: number;
+  /** `demo-andijon-…` sun'iy platalar. */
+  devices: number;
+  /** Shu platalarning o'lchovlari (soxta graduslar). */
+  readings: number;
+  /** Demo graduslar ochgan XAVF hodisalari. */
+  incidents: number;
+  alerts: number;
+  /**
+   * Belgisi yoki identifikatori mos, lekin ANDIJON TUMANIDAN TASHQARIDA —
+   * TEGILMAYDI. Normal holatda 0.
+   */
+  outsideDistrict: number;
+}
+
+export interface AndijonRemovalReport extends AndijonRemovalPlan {
+  finishedAt: string;
+}
+
+interface RemovalTargets {
+  plan: AndijonRemovalPlan;
+  deviceIds: string[];
+  /** Qulflanadigan qozonxonalar: o'chadigan + qoladigan. */
+  candidateBoilerIds: string[];
+  removeBoilerIds: string[];
+  /**
+   * Qoladigan, lekin demodan BOSHQA o'lchovi yo'q qozonxonalar: oxirgi
+   * graduslari demo platanikidir va tozalanadi.
+   */
+  resetBoilerIds: string[];
+  incidentIds: string[];
+  alertIds: string[];
+  organizationIds: string[];
+}
+
+async function andijonDistrict(manager: EntityManager): Promise<District> {
+  const district = await manager
+    .getRepository(District)
+    .findOne({ where: { key: ANDIJON_DISTRICT_KEY } });
+  if (!district) {
+    throw new Error(`«${ANDIJON_DISTRICT_KEY}» tumani bazada yo‘q`);
+  }
+  return district;
+}
+
+/**
+ * NIMA O'CHADI, NIMA QOLADI — bazaga hech narsa yozmaydi.
  *
- * ⚠️ Faqat SHU demo obyektlar: boshqa ma'lumotga tegilmaydi.
+ * ⚠️ Oldindan bor qozonxonada faqat demo plata ULANGANDAN KEYIN ochilgan
+ * hodisa va ogohlantirish olinadi (yoki shu plata nomidan ochilgani):
+ * demodan oldingi tarix — haqiqiy tarix.
+ */
+async function collectTargets(
+  manager: EntityManager,
+  district: District,
+): Promise<RemovalTargets> {
+  const codes = GROUPS.flatMap((group) => group.items).map(
+    (item) => `${SIM_DEVICE_PREFIX}${item.code}`,
+  );
+  const patterns = GROUPS.map((group) => `%${markerOf(group.tag)}%`);
+  let outsideDistrict = 0;
+
+  // ─── 1. Demo platalar: aniq 30 ta identifikator, faqat Andijon tumani ───
+  const devices = await manager.query<
+    Array<{
+      id: string;
+      boiler_id: string | null;
+      created_at: Date;
+      ok: boolean;
+    }>
+  >(
+    `SELECT d.id, d.boiler_id, d.created_at,
+            COALESCE(COALESCE(b.district_id, d.district_id) = $2, false) AS ok
+       FROM devices d
+       LEFT JOIN boilers b ON b.id = d.boiler_id
+      WHERE d.device_id = ANY($1)`,
+    [codes, district.id],
+  );
+  const demo = devices.filter((device) => device.ok);
+  outsideDistrict += devices.length - demo.length;
+  const deviceIds = demo.map((device) => device.id);
+
+  // Har qozonxonaga demo plata qachon ulangan (eng ertasi).
+  const demoSince = new Map<string, Date>();
+  for (const device of demo) {
+    if (!device.boiler_id) continue;
+    const prev = demoSince.get(device.boiler_id);
+    if (!prev || device.created_at < prev) {
+      demoSince.set(device.boiler_id, device.created_at);
+    }
+  }
+
+  // ─── 2. Demo import belgisi bor qozonxonalar (faqat Andijon tumani) ───
+  const marked = await manager.query<Array<{ id: string; ok: boolean }>>(
+    `SELECT b.id, b.district_id = $2 AS ok
+       FROM boilers b
+      WHERE b.note LIKE ANY($1)`,
+    [patterns, district.id],
+  );
+  const markedIds = new Set(
+    marked.filter((row) => row.ok).map((row) => row.id),
+  );
+  outsideDistrict += marked.length - markedIds.size;
+
+  // ─── 3. Har qozonxona: o'chadimi yoki qoladimi ───
+  const candidateBoilerIds = [...new Set([...markedIds, ...demoSince.keys()])];
+  const boilers = candidateBoilerIds.length
+    ? await manager.query<
+        Array<{
+          id: string;
+          name: string;
+          other_devices: number;
+          other_readings: number;
+        }>
+      >(
+        `SELECT b.id,
+                COALESCE(o.name, b.lot_number, b.address, b.id::text) AS name,
+                (SELECT count(*)::int FROM devices d
+                  WHERE d.boiler_id = b.id
+                    AND NOT (d.id = ANY($2))) AS other_devices,
+                (SELECT count(*)::int FROM (
+                   SELECT 1 FROM telemetry_readings r
+                    WHERE r.boiler_id = b.id
+                      AND NOT (r.device_id = ANY($2))
+                    LIMIT 1) x) AS other_readings
+           FROM boilers b
+           LEFT JOIN organizations o ON o.id = b.organization_id
+          WHERE b.id = ANY($1) AND b.district_id = $3
+          ORDER BY name`,
+        [candidateBoilerIds, deviceIds, district.id],
+      )
+    : [];
+
+  const boilersRemoved: AndijonRemovalPlan['boilersRemoved'] = [];
+  const boilersKept: AndijonRemovalPlan['boilersKept'] = [];
+  const resetBoilerIds: string[] = [];
+  const resetSince: Date[] = [];
+  for (const boiler of boilers) {
+    const realData = boiler.other_devices > 0 || boiler.other_readings > 0;
+    if (markedIds.has(boiler.id) && !realData) {
+      boilersRemoved.push({ id: boiler.id, name: boiler.name });
+      continue;
+    }
+    boilersKept.push({
+      id: boiler.id,
+      name: boiler.name,
+      reason: markedIds.has(boiler.id) ? 'real_data' : 'existing',
+    });
+    const since = demoSince.get(boiler.id);
+    if (!realData && since) {
+      resetBoilerIds.push(boiler.id);
+      resetSince.push(since);
+    }
+  }
+  const removeBoilerIds = boilersRemoved.map((boiler) => boiler.id);
+
+  // ─── 4. Hodisalar ───
+  const incidents = await manager.query<Array<{ id: string }>>(
+    `SELECT i.id FROM incidents i WHERE i.boiler_id = ANY($1)
+     UNION
+     SELECT i.id FROM incidents i WHERE i.device_id = ANY($2)
+     UNION
+     SELECT i.id FROM incidents i
+       JOIN unnest($3::uuid[], $4::timestamptz[]) AS s(boiler_id, since)
+         ON s.boiler_id = i.boiler_id
+      WHERE i.created_at >= s.since`,
+    [removeBoilerIds, deviceIds, resetBoilerIds, resetSince],
+  );
+
+  // ─── 5. Ogohlantirishlar (o'chadigan qozonxonaniki FK CASCADE bilan) ───
+  const alerts = await manager.query<Array<{ id: string }>>(
+    `SELECT a.id FROM alerts a WHERE a.boiler_id = ANY($1)
+     UNION
+     SELECT a.id FROM alerts a
+       JOIN unnest($2::uuid[], $3::timestamptz[]) AS s(boiler_id, since)
+         ON s.boiler_id = a.boiler_id
+      WHERE a.created_at >= s.since`,
+    [removeBoilerIds, resetBoilerIds, resetSince],
+  );
+
+  // ─── 6. Muassasalar: demo belgili, qozonxonasi qolmaydigan ───
+  const orgs = await manager.query<Array<{ id: string; ok: boolean }>>(
+    `SELECT o.id, o.district_key = $2 AS ok
+       FROM organizations o
+      WHERE o.note LIKE ANY($1)
+        AND NOT EXISTS (
+          SELECT 1 FROM boilers b
+           WHERE b.organization_id = o.id AND NOT (b.id = ANY($3)))`,
+    [patterns, district.key, removeBoilerIds],
+  );
+  const organizationIds = orgs.filter((org) => org.ok).map((org) => org.id);
+  outsideDistrict += orgs.length - organizationIds.length;
+
+  const [{ count: readings }] = deviceIds.length
+    ? await manager.query<Array<{ count: number }>>(
+        `SELECT count(*)::int AS count FROM telemetry_readings
+          WHERE device_id = ANY($1)`,
+        [deviceIds],
+      )
+    : [{ count: 0 }];
+
+  return {
+    plan: {
+      district: district.name,
+      boilersRemoved,
+      boilersKept,
+      organizationsRemoved: organizationIds.length,
+      devices: deviceIds.length,
+      readings,
+      incidents: incidents.length,
+      alerts: alerts.length,
+      outsideDistrict,
+    },
+    deviceIds,
+    candidateBoilerIds,
+    removeBoilerIds,
+    resetBoilerIds,
+    incidentIds: incidents.map((row) => row.id),
+    alertIds: alerts.map((row) => row.id),
+    organizationIds,
+  };
+}
+
+/** OLDINDAN KO'RISH — tugma bosilishidan oldin oynada ko'rsatiladi. */
+export async function previewAndijonRemoval(
+  ds: DataSource,
+): Promise<AndijonRemovalPlan> {
+  const district = await andijonDistrict(ds.manager);
+  return (await collectTargets(ds.manager, district)).plan;
+}
+
+export class AndijonRemovalBusyError extends Error {
+  constructor() {
+    super('Demo ma’lumotlar hozir olib tashlanmoqda — kuting');
+  }
+}
+
+/**
+ * ANDIJON DEMO MA'LUMOTLARINI OLIB TASHLASH — «Boshqarish» sahifasidagi
+ * tugma va `npm run seed:andijon -- --remove` (yadro bitta).
+ *
+ * Demo hisoblanadi FAQAT shu kod yozgani:
+ *   • `demo-andijon-<kod>` platalari (aniq 30 ta identifikator), ularning
+ *     o'lchovlari va boshqaruv qatori;
+ *   • `[import:demo:andijon:…]` belgili qozonxona va muassasalar.
+ *
+ * ⚠️⚠️ HAQIQIY OBYEKTGA TEGILMAYDI, Andijon tumanida ham:
+ *   • demo plata OLDINDAN BOR qozonxonaga ulangan bo'lsa — qozonxona
+ *     QOLADI, faqat plata, uning o'lchovlari va u ochgan hodisalar
+ *     olinadi, oxirgi graduslari tozalanadi;
+ *   • demo yaratgan qozonxonaga keyin haqiqiy plata ulangan yoki haqiqiy
+ *     o'lchov kelgan bo'lsa — u ham QOLADI.
+ *
+ * ⚠️⚠️ FAQAT ANDIJON TUMANI: belgi yoki identifikator mos kelsa ham,
+ * boshqa tumandagi yozuv `outsideDistrict` da sanaladi va tegilmaydi.
+ *
+ * Tartib:
+ *   1. sun'iy o'lchov to'xtatiladi (feed qulfi ostida);
+ *   2. o'lchovlar bo'lib-bo'lib o'chiriladi;
+ *   3. BITTA tranzaksiyada: ro'yxat qulf ostida QAYTA tuziladi, hodisalar,
+ *      platalar, qozonxona va muassasalar, audit.
+ * Yarmida to'xtasa — qayta bosish xavfsiz: qolgani topilib o'chiriladi.
  */
 export async function removeAndijon(
   ds: DataSource,
   actor: ImportActor,
-): Promise<string[]> {
-  const log: string[] = [];
-  const codes = GROUPS.flatMap((group) => group.items).map(
-    (item) => `${SIM_DEVICE_PREFIX}${item.code}`,
-  );
-  const simDevices = await ds
-    .getRepository(Device)
-    .find({ where: { deviceId: In(codes) } });
-
-  const boilerIds = new Set(
-    simDevices.map((d) => d.boilerId).filter((id): id is string => !!id),
-  );
-  for (const group of GROUPS) {
-    const marked = await ds
-      .getRepository(Boiler)
-      .createQueryBuilder('b')
-      .select('b.id', 'id')
-      .where('b.note LIKE :m', { m: `%${markerOf(group.tag)}%` })
-      .getRawMany<{ id: string }>();
-    marked.forEach((row) => boilerIds.add(row.id));
+  options: { onProgress?: (readingsDeleted: number) => void } = {},
+): Promise<AndijonRemovalReport> {
+  const runner = ds.createQueryRunner();
+  await runner.connect();
+  try {
+    const lock = (await runner.query(
+      `SELECT pg_try_advisory_lock(${REMOVAL_LOCK}) AS locked`,
+    )) as Array<{ locked: boolean }>;
+    if (!lock[0]?.locked) throw new AndijonRemovalBusyError();
+    try {
+      return await removeLocked(ds, actor, options.onProgress);
+    } finally {
+      await runner.query(`SELECT pg_advisory_unlock(${REMOVAL_LOCK})`);
+    }
+  } finally {
+    await runner.release();
   }
+}
 
-  await ds.transaction(async (tx) => {
-    /*
-     * ⚠️ Sun'iy graduslar ochgan hodisalar (incidents) qozonxonani
-     * `ON DELETE RESTRICT` bilan ushlaydi — avval ular olinadi.
-     */
-    const ids = [...boilerIds];
-    if (ids.length) {
-      const incidents = await tx.query<Array<{ id: string }>>(
-        `SELECT id FROM incidents WHERE boiler_id = ANY($1)`,
-        [ids],
+async function removeLocked(
+  ds: DataSource,
+  actor: ImportActor,
+  onProgress?: (readingsDeleted: number) => void,
+): Promise<AndijonRemovalReport> {
+  const district = await andijonDistrict(ds.manager);
+  const initial = await collectTargets(ds.manager, district);
+
+  // ─── 1. Sun'iy o'lchovni to'xtatish ───
+  if (initial.deviceIds.length) {
+    await ds.transaction(async (tx) => {
+      await tx.query(`SELECT pg_advisory_xact_lock(${SIMULATION_FEED_LOCK})`);
+      await tx.query(
+        `DELETE FROM boiler_simulations WHERE device_id = ANY($1)`,
+        [initial.deviceIds],
       );
-      const incidentIds = incidents.map((row) => row.id);
-      if (incidentIds.length) {
-        await tx.query(
-          `DELETE FROM incident_notifications WHERE incident_id = ANY($1)`,
-          [incidentIds],
-        );
-        await tx.query(
-          `DELETE FROM incident_events WHERE incident_id = ANY($1)`,
-          [incidentIds],
-        );
-        await tx.query(`DELETE FROM incidents WHERE id = ANY($1)`, [
-          incidentIds,
-        ]);
-        log.push(`✔ Hodisalar o‘chirildi: ${incidentIds.length}`);
-      }
-    }
-    // O'lchovlar va boshqaruv qatori plata bilan birga o'chadi (FK CASCADE).
-    if (simDevices.length) {
-      await tx.getRepository(Device).delete(simDevices.map((d) => d.id));
-    }
-  });
-  log.push(`✔ Sun’iy platalar o‘chirildi: ${simDevices.length}`);
-
-  for (const group of GROUPS) {
-    const report = await rollbackImport(ds, markerOf(group.tag), true, actor);
-    log.push(
-      `✔ ${group.fileName}: ${report.boilersToRemove} qozonxona, ${report.organizationsRemoved} muassasa olib tashlandi` +
-        (report.boilersKept ? ` (${report.boilersKept} tasi qoldi)` : ''),
-    );
+      await tx.query(
+        `UPDATE devices SET is_active = false WHERE id = ANY($1)`,
+        [initial.deviceIds],
+      );
+    });
   }
-  return log;
+
+  // ─── 2. O'lchovlar — bo'lib-bo'lib ───
+  let readingsDeleted = 0;
+  if (initial.deviceIds.length) {
+    for (;;) {
+      const [, count] = await ds.query<[unknown[], number]>(
+        `DELETE FROM telemetry_readings
+          WHERE id IN (
+            SELECT id FROM telemetry_readings
+             WHERE device_id = ANY($1)
+             LIMIT ${READING_DELETE_BATCH})`,
+        [initial.deviceIds],
+      );
+      readingsDeleted += count;
+      onProgress?.(readingsDeleted);
+      if (count < READING_DELETE_BATCH) break;
+    }
+  }
+
+  // ─── 3. Qolgani — bitta tranzaksiyada ───
+  return ds.transaction(async (tx) => {
+    await tx.query(`SELECT pg_advisory_xact_lock(${IMPORT_LOCK})`);
+    /*
+     * ⚠️ Qozonxonalar qulflanadi va ro'yxat QAYTA tuziladi: o'lchov
+     * to'xtagandan beri «aloqa yo'q» hodisasi ochilgan bo'lishi mumkin,
+     * u esa qozonxonani `ON DELETE RESTRICT` bilan ushlaydi.
+     */
+    const pre = await collectTargets(tx, district);
+    if (pre.candidateBoilerIds.length) {
+      await tx.query(`SELECT id FROM boilers WHERE id = ANY($1) FOR UPDATE`, [
+        pre.candidateBoilerIds,
+      ]);
+    }
+    const t = await collectTargets(tx, district);
+
+    if (t.incidentIds.length) {
+      await tx.query(
+        `DELETE FROM incident_notifications WHERE incident_id = ANY($1)`,
+        [t.incidentIds],
+      );
+      await tx.query(
+        `DELETE FROM incident_events WHERE incident_id = ANY($1)`,
+        [t.incidentIds],
+      );
+      await tx.query(`DELETE FROM incidents WHERE id = ANY($1)`, [
+        t.incidentIds,
+      ]);
+    }
+    if (t.alertIds.length) {
+      await tx.query(`DELETE FROM alerts WHERE id = ANY($1)`, [t.alertIds]);
+    }
+    // Qolgan o'lchovlar va boshqaruv qatori plata bilan birga (FK CASCADE).
+    if (t.deviceIds.length) {
+      await tx.getRepository(Device).delete(t.deviceIds);
+    }
+    if (t.resetBoilerIds.length) {
+      await tx.getRepository(Boiler).update(
+        { id: In(t.resetBoilerIds) },
+        {
+          lastTemperature: null,
+          lastOutletTemperature: null,
+          lastInletTemperature: null,
+          lastReadingAt: null,
+          todayAvgTemperature: null,
+          currentStatus: BoilerStatus.OFFLINE,
+          statusChangedAt: new Date(),
+        },
+      );
+    }
+    if (t.removeBoilerIds.length) {
+      await tx.getRepository(Boiler).delete(t.removeBoilerIds);
+    }
+    if (t.organizationIds.length) {
+      await tx.getRepository(Organization).delete(t.organizationIds);
+    }
+
+    const report: AndijonRemovalReport = {
+      ...t.plan,
+      readings: readingsDeleted + t.plan.readings,
+      finishedAt: new Date().toISOString(),
+    };
+    const changed =
+      report.devices +
+      report.readings +
+      report.incidents +
+      report.alerts +
+      report.boilersRemoved.length +
+      report.organizationsRemoved;
+    if (changed > 0) {
+      await tx.getRepository(AuditLog).save(
+        tx.getRepository(AuditLog).create({
+          userId: actor.userId,
+          actorLabel: actor.label,
+          action: AuditAction.DELETE,
+          entityName: 'BoilerSimulation',
+          entityId: null,
+          summary:
+            `Andijon tumani demo ma’lumotlari olib tashlandi: ` +
+            `${report.boilersRemoved.length} ta demo qozonxona, ` +
+            `${report.organizationsRemoved} ta muassasa, ` +
+            `${report.devices} ta sun’iy plata, ${report.readings} ta o‘lchov, ` +
+            `${report.incidents} ta hodisa` +
+            (report.boilersKept.length
+              ? `; ${report.boilersKept.length} ta haqiqiy qozonxona qoldi`
+              : ''),
+          after: {
+            boilersRemoved: report.boilersRemoved.map((boiler) => boiler.name),
+            boilersKept: report.boilersKept.map(
+              (boiler) => `${boiler.name} (${boiler.reason})`,
+            ),
+            organizationsRemoved: report.organizationsRemoved,
+            devices: report.devices,
+            readings: report.readings,
+            incidents: report.incidents,
+            alerts: report.alerts,
+            outsideDistrict: report.outsideDistrict,
+          },
+        }),
+      );
+    }
+    return report;
+  });
 }

@@ -1,4 +1,13 @@
-import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Patch,
+  Post,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PERMISSIONS } from '../../common/constants/permissions';
 import {
@@ -11,6 +20,8 @@ import type { AndijonPreview, AndijonReport } from './andijon-seed';
 import { UpdateSimulationDto } from './dto/simulation.dto';
 import {
   SimulationService,
+  type AndijonRemovalJob,
+  type AndijonRemovalState,
   type SimulationList,
   type SimulationRow,
 } from './simulation.service';
@@ -50,6 +61,25 @@ export class SimulationController {
   @ApiOperation({ summary: 'Andijon tumanining 30 obyektini qo‘shish' })
   seedAndijon(@CurrentUser() user: AuthUser): Promise<AndijonReport> {
     return this.service.seedAndijon(user);
+  }
+
+  @Get('andijon/removal')
+  @ApiOperation({
+    summary:
+      'Andijon demo ma’lumotlari: nima o‘chadi, nima qoladi (yozmaydi) + ish holati',
+  })
+  andijonRemoval(): Promise<AndijonRemovalState> {
+    return this.service.andijonRemoval();
+  }
+
+  @Post('andijon/removal')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary:
+      'Andijon demo ma’lumotlarini olib tashlash (fonda; haqiqiy obyektlarga tegmaydi)',
+  })
+  startAndijonRemoval(@CurrentUser() user: AuthUser): AndijonRemovalJob {
+    return this.service.startAndijonRemoval(user);
   }
 
   @Patch(':id')
