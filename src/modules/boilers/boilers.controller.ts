@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -19,7 +20,11 @@ import { RequirePermissions } from '../../common/decorators/permissions.decorato
 import { RawResponse } from '../../common/decorators/raw-response.decorator';
 import { IdParamDto } from '../../common/dto/id-param.dto';
 import { BoilerAccountabilityService } from './boiler-accountability.service';
-import { BoilersService } from './boilers.service';
+import {
+  BoilersService,
+  type BoilerDeletePreview,
+  type BoilerDeleteResult,
+} from './boilers.service';
 import { BoilersExportService } from './boilers-export.service';
 import {
   ArchiveBoilerDto,
@@ -104,6 +109,31 @@ export class BoilersController {
     @CurrentUser() actor: AuthUser,
   ) {
     return this.service.archive(params.id, dto.reason, actor);
+  }
+
+  @Get(':id/delete-preview')
+  @RequirePermissions(PERMISSIONS.BOILERS_PURGE)
+  @ApiOperation({
+    summary: 'Butunlay o‘chirishdan oldin: nima o‘chadi (yozmaydi)',
+  })
+  deletePreview(
+    @Param() params: IdParamDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<BoilerDeletePreview> {
+    return this.service.deletePreview(params.id, actor);
+  }
+
+  @Delete(':id')
+  @RequirePermissions(PERMISSIONS.BOILERS_PURGE)
+  @ApiOperation({
+    summary:
+      'Butunlay o‘chirish — faqat arxivdagi kotyol (telemetriya va XAVF tarixi bilan)',
+  })
+  purge(
+    @Param() params: IdParamDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<BoilerDeleteResult> {
+    return this.service.purge(params.id, actor);
   }
 
   @Post(':id/restore')

@@ -1,11 +1,12 @@
 import { lotRef } from '../../helpers/boiler-label.helper';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { AuditAction, BoilerStatus } from '../../common/constants/enums';
 import type { AuthUser } from '../../common/decorators/current-user.decorator';
 import { PaginatedResult } from '../../common/dto/pagination.dto';
@@ -31,6 +32,30 @@ import type {
  * Shu bilan birga ro'yxat UI dagi ustunlar bilan mos bo'lishi kerak —
  * ikkalasini ham shu yagona jadval hal qiladi.
  */
+/** Butunlay o'chirishdan oldin oynada ko'rsatiladigan hajm. */
+export interface BoilerDeletePreview {
+  id: string;
+  name: string;
+  isArchived: boolean;
+  /** Telemetriya o'lchovlari — o'chadi. */
+  readings: number;
+  /** XAVF hodisalari (voqealari va xabarnomalari bilan) — o'chadi. */
+  incidents: number;
+  alerts: number;
+  /** Xonalar (xona graduslari bilan) — o'chadi. */
+  rooms: number;
+  /** Platalar O'CHMAYDI — bo'shatiladi, boshqa kotyolga ulash mumkin. */
+  devices: number;
+}
+
+export interface BoilerDeleteResult {
+  id: string;
+  name: string;
+  readings: number;
+  incidents: number;
+  devicesReleased: number;
+}
+
 const SORTABLE: Record<string, string> = {
   lotNumber: 'boiler.lotNumber',
   createdAt: 'boiler.createdAt',
@@ -49,6 +74,7 @@ export class BoilersService {
     @InjectRepository(District)
     private readonly districts: Repository<District>,
     private readonly audit: AuditService,
+    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
   async list(
@@ -316,6 +342,137 @@ export class BoilersService {
       summary: `Kotyol arxivdan qaytarildi: ${lotRef(boiler.lotNumber)}`,
     });
     return saved;
+  }
+
+  /** BUTUNLAY O'CHIRISHDAN OLDIN — nima o'chishi (bazaga yozmaydi). */
+  async deletePreview(
+    id: string,
+    actor: AuthUser,
+  ): Promise<BoilerDeletePreview> {
+    const boiler = await this.findOne(id, actor);
+    assertDistrictAccess(actor, boiler.districtId);
+    const [counts] = await this.dataSource.query<
+      Array<Omit<BoilerDeletePreview, 'id' | 'name' | 'isArchived'>>
+    >(
+      `SELECT
+         (SELECT count(*)::int FROM telemetry_readings WHERE boiler_id = $1) AS readings,
+         (SELECT count(*)::int FROM incidents WHERE boiler_id = $1) AS incidents,
+         (SELECT count(*)::int FROM alerts WHERE boiler_id = $1) AS alerts,
+         (SELECT count(*)::int FROM rooms WHERE boiler_id = $1) AS rooms,
+         (SELECT count(*)::int FROM devices WHERE boiler_id = $1) AS devices`,
+      [id],
+    );
+    return {
+      id,
+      name: lotRef(boiler.lotNumber, boiler.organization?.name),
+      isArchived: boiler.isArchived,
+      ...counts,
+    };
+  }
+
+  /**
+   * BUTUNLAY O'CHIRISH — faqat ARXIVDAGI kotyol (`boilers.purge`).
+   *
+   * ⚠️⚠️ Ikki bosqich ataylab: avval arxivlash (ortga qaytadi), keyin
+   * o'chirish (qaytmaydi). To'g'ridan-to'g'ri o'chirish xato bosilgan
+   * tugma bilan kotyolning butun telemetriya va XAVF tarixini yo'qotardi.
+   *
+   * Nima bo'ladi (bitta tranzaksiyada):
+   *   • XAVF hodisalari, voqealari va xabarnomalari — o'chadi (ular
+   *     kotyolni `ON DELETE RESTRICT` bilan ushlaydi);
+   *   • o'lchovlar, ogohlantirishlar, xonalar, mas'ullar biriktiruvi,
+   *     qo'lda boshqarish qatori — FK CASCADE bilan o'chadi;
+   *   • platalar — O'CHMAYDI, bo'shatiladi (FK SET NULL): qurilma
+   *     boshqa kotyolga qayta ulanishi mumkin.
+   *
+   * ⚠️ Kotyol qatori `FOR UPDATE` bilan qulflanadi va arxivdaligi QAYTA
+   * tekshiriladi: shu payt boshqa admin uni arxivdan qaytargan bo'lsa,
+   * hech narsa o'chmaydi.
+   */
+  async purge(id: string, actor: AuthUser): Promise<BoilerDeleteResult> {
+    const boiler = await this.findOne(id, actor);
+    assertDistrictAccess(actor, boiler.districtId);
+    if (!boiler.isArchived) {
+      throw new ConflictException(
+        'Avval kotyolni arxivlang — butunlay o‘chirish faqat arxivdan',
+      );
+    }
+    const name = lotRef(boiler.lotNumber, boiler.organization?.name);
+
+    const result = await this.dataSource.transaction(async (tx) => {
+      const locked = await tx.query<Array<{ is_archived: boolean }>>(
+        `SELECT is_archived FROM boilers WHERE id = $1 FOR UPDATE`,
+        [id],
+      );
+      if (locked.length === 0) throw new NotFoundException('Kotyol topilmadi');
+      if (!locked[0].is_archived) {
+        throw new ConflictException(
+          'Kotyol arxivdan qaytarilgan — o‘chirilmadi',
+        );
+      }
+      const [{ readings, devices }] = await tx.query<
+        Array<{ readings: number; devices: number }>
+      >(
+        `SELECT
+           (SELECT count(*)::int FROM telemetry_readings WHERE boiler_id = $1) AS readings,
+           (SELECT count(*)::int FROM devices WHERE boiler_id = $1) AS devices`,
+        [id],
+      );
+      const incidents = (
+        await tx.query<Array<{ id: string }>>(
+          `SELECT id FROM incidents WHERE boiler_id = $1`,
+          [id],
+        )
+      ).map((row) => row.id);
+      if (incidents.length) {
+        await tx.query(
+          `DELETE FROM incident_notifications WHERE incident_id = ANY($1)`,
+          [incidents],
+        );
+        await tx.query(
+          `DELETE FROM incident_events WHERE incident_id = ANY($1)`,
+          [incidents],
+        );
+        await tx.query(`DELETE FROM incidents WHERE id = ANY($1)`, [incidents]);
+      }
+      await tx.getRepository(Boiler).delete(id);
+      return { readings, devices, incidents: incidents.length };
+    });
+
+    await this.audit.log({
+      actor,
+      action: AuditAction.DELETE,
+      entityName: 'Boiler',
+      entityId: id,
+      summary:
+        `Kotyol butunlay o‘chirildi: ${name} — ` +
+        `${result.readings} ta o‘lchov, ${result.incidents} ta XAVF hodisasi` +
+        (result.devices ? `; ${result.devices} ta plata bo‘shatildi` : ''),
+      before: {
+        name,
+        lotNumber: boiler.lotNumber,
+        districtId: boiler.districtId,
+        organizationId: boiler.organizationId,
+        address: boiler.address,
+        lat: boiler.lat,
+        lng: boiler.lng,
+        boilerCount: boiler.boilerCount,
+        archiveNote: boiler.archiveNote,
+      },
+      after: {
+        readings: result.readings,
+        incidents: result.incidents,
+        devicesReleased: result.devices,
+      },
+    });
+
+    return {
+      id,
+      name,
+      readings: result.readings,
+      incidents: result.incidents,
+      devicesReleased: result.devices,
+    };
   }
 
   // ───────────────── ichki ─────────────────

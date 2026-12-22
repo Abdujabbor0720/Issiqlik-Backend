@@ -15,6 +15,15 @@ export const PERMISSIONS = {
   BOILERS_UPDATE: 'boilers.update',
   BOILERS_DELETE: 'boilers.delete',
   BOILERS_IMPORT: 'boilers.import',
+  /*
+   * KOTYOLNI BUTUNLAY O'CHIRISH — faqat ARXIVDAGI kotyol.
+   *
+   * ⚠️⚠️ `boilers.delete` (arxivlash) bilan BOSHQA qaror: arxivni ortga
+   * qaytarsa bo'ladi, bu esa telemetriya va XAVF tarixini abadiy o'chiradi.
+   * Hech bir rolga qo'lda berilmaydi — `super_admin` uni `ALL_PERMISSIONS`
+   * dan oladi.
+   */
+  BOILERS_PURGE: 'boilers.purge',
 
   // ESP32 qurilmalari
   DEVICES_VIEW: 'devices.view',
