@@ -139,7 +139,12 @@ export function configureApp(
       'api-key',
       'x-device-key',
     ],
-    exposedHeaders: ['Content-Disposition'],
+    /*
+     * ⚠️ `Retry-After` — 429 javobida panel fon yangilanishini shuncha
+     * kechiktiradi (`useLiveRefresh`). Ochilmasa, brauzer boshqa domendan
+     * kelgan bu sarlavhani JavaScript'ga ko'rsatmaydi.
+     */
+    exposedHeaders: ['Content-Disposition', 'Retry-After'],
   });
 
   app.useGlobalPipes(
