@@ -131,9 +131,31 @@ export interface GaugeItem {
   hasDevice: boolean;
 }
 
+/**
+ * QOZONXONASI YO'Q MUASSASA — katalogda bor, lekin unga birorta amaldagi
+ * (arxivlanmagan) qozonxona biriktirilmagan (masalan, platasi ro'yxatdan
+ * o'tgan IDUM). Shkala yo'q: harorat qozonxonaga yoziladi.
+ */
+export interface UnassignedInstitution {
+  organizationId: string;
+  organizationName: string;
+  objectTypeId: string | null;
+  objectTypeName: string | null;
+  objectTypeCode: string | null;
+  districtId: string;
+  districtName: string;
+  districtShortName: string;
+  /** Shu muassasaga yozilgan, qozonxonaga ulanmagan kotyol moduli bor. */
+  hasDevice: boolean;
+  /** O'sha modul(lar)ning eng so'nggi signali. */
+  deviceLastSeenAt: string | null;
+}
+
 export interface GaugeBoard {
   /** Shkaladagi me'yor belgisi (chiqish), °C — sozlamalardan. */
   normTemperature: number;
   items: GaugeItem[];
+  /** Qozonxona biriktirilmagan muassasalar — kartalardan ALOHIDA. */
+  unassigned: UnassignedInstitution[];
   updatedAt: string;
 }

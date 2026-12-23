@@ -9,6 +9,7 @@ import {
 import type { AuthUser } from '../../common/decorators/current-user.decorator';
 import { Alert } from '../../database/entities/alert.entity';
 import { Boiler } from '../../database/entities/boiler.entity';
+import { Organization } from '../../database/entities/catalog.entities';
 import { Device } from '../../database/entities/device.entity';
 import { District } from '../../database/entities/district.entity';
 import { TelemetryReading } from '../../database/entities/telemetry-reading.entity';
@@ -22,6 +23,7 @@ import type {
   GaugeItem,
   TrendPoint,
   TrendQueryDto,
+  UnassignedInstitution,
 } from './dto/dashboard.dto';
 
 /**
@@ -240,7 +242,10 @@ export class DashboardService {
     }
     applyObjectTypeFilter(qb, query, 'boiler');
 
-    const rows = await qb.getRawMany<Record<string, unknown>>();
+    const [rows, unassigned] = await Promise.all([
+      qb.getRawMany<Record<string, unknown>>(),
+      this.unassignedInstitutions(query, user),
+    ]);
     const num = (value: unknown): number | null =>
       value === null || value === undefined ? null : Number(value);
     const delta = (now: number | null, before: number | null): number | null =>
@@ -277,8 +282,91 @@ export class DashboardService {
     return {
       normTemperature: settings.normTemperature,
       items,
+      unassigned,
       updatedAt: new Date().toISOString(),
     };
+  }
+
+  /**
+   * QOZONXONASI YO'Q MUASSASALAR — «Muassasalar» sahifasida ALOHIDA.
+   *
+   * ⚠️ Shkala qozonxonaga bog'liq, shuning uchun qozonxonasi kiritilmagan
+   * muassasa (masalan, platasi ro'yxatdan o'tgan IDUM) sahifada umuman
+   * ko'rinmasdi. Endi u o'z turida «qozonxona biriktirilmagan» belgisi
+   * bilan chiqadi — o'rtachalar va onlayn sanog'iga KIRMAYDI.
+   *
+   * ⚠️ «Biriktirilmagan» = ARXIVLANMAGAN qozonxonasi yo'q: hamma qozonxonasi
+   * arxivlangan muassasa ham shu yerga tushadi (shkala kartalarida u yo'q).
+   *
+   * ⚠️ Tuman — muassasa katalogidagi (`district_key`). Tumansiz tarixiy
+   * yozuv chiqmaydi: uni tuman operatoriga to'g'ri ko'rsatib bo'lmaydi.
+   * Tur filtri kartalar bilan AYNI ma'noda (`applyObjectTypeFilter`).
+   *
+   * ⚠️ Modul — qozonxonaga ULANMAGAN, shu muassasaga yozilgan faol kotyol
+   * moduli (`devices.organization_id`). Kotyolga ulangani bu yerga
+   * tegishli emas: u o'z qozonxonasining kartasida.
+   */
+  private async unassignedInstitutions(
+    query: DashboardQueryDto,
+    user?: AuthUser,
+  ): Promise<UnassignedInstitution[]> {
+    const looseModule = `FROM devices d
+       WHERE d.organization_id = organization.id
+         AND d.boiler_id IS NULL
+         AND d.device_type = 'kotyol'
+         AND d.is_active = true`;
+    const qb = this.boilers.manager
+      .getRepository(Organization)
+      .createQueryBuilder('organization')
+      .innerJoin('organization.district', 'district')
+      .leftJoin('organization.objectType', 'objectType')
+      .select('organization.id', 'organizationId')
+      .addSelect('organization.name', 'organizationName')
+      .addSelect('objectType.id', 'objectTypeId')
+      .addSelect('objectType.name', 'objectTypeName')
+      .addSelect('objectType.code', 'objectTypeCode')
+      .addSelect('district.id', 'districtId')
+      .addSelect('district.name', 'districtName')
+      .addSelect('district.short_name', 'districtShortName')
+      .addSelect(`EXISTS (SELECT 1 ${looseModule})`, 'hasDevice')
+      .addSelect(
+        `(SELECT MAX(d.last_seen_at) ${looseModule})`,
+        'deviceLastSeenAt',
+      )
+      .where('organization.is_archived = false')
+      .andWhere(
+        'NOT EXISTS (SELECT 1 FROM boilers b WHERE b.organization_id = organization.id AND b.is_archived = false)',
+      )
+      .orderBy('organization.name', 'ASC');
+
+    applyDistrictScope(qb, user, 'district.id');
+    if (query.districtIds?.length) {
+      qb.andWhere('district.id IN (:...districtIds)', {
+        districtIds: query.districtIds,
+      });
+    }
+    if (query.objectTypeIds?.length) {
+      qb.andWhere('organization.object_type_id IN (:...objectTypeIds)', {
+        objectTypeIds: query.objectTypeIds,
+      });
+    }
+
+    const rows = await qb.getRawMany<Record<string, unknown>>();
+    return rows.map((row) => {
+      const lastSeen = row.deviceLastSeenAt as Date | string | null;
+      return {
+        organizationId: String(row.organizationId),
+        organizationName: String(row.organizationName),
+        objectTypeId: (row.objectTypeId as string | null) ?? null,
+        objectTypeName: (row.objectTypeName as string | null) ?? null,
+        objectTypeCode: (row.objectTypeCode as string | null) ?? null,
+        districtId: String(row.districtId),
+        districtName: String(row.districtName),
+        districtShortName: String(row.districtShortName),
+        hasDevice: row.hasDevice === true || row.hasDevice === 't',
+        deviceLastSeenAt: lastSeen ? new Date(lastSeen).toISOString() : null,
+      };
+    });
   }
 
   /**
