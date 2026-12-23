@@ -71,6 +71,11 @@ static unsigned long lastSend = 0;
 static unsigned long lastWifiTry = 0;
 static unsigned long lastConnectedAt = 0;
 static int lastHttpCode = ST_NONE;
+// v2.2.0: qozonxonaning paneldagi tartib raqami («№», server javobidagi "boilerNo").
+// 0 - noma'lum yoki plata qozonxonaga ulanmagan. NVS "bno" da saqlanadi: qayta
+// yoqilganda birinchi yuborishni (20 s) kutmasdan LCD'da ko'rinadi.
+static long boilerNo = 0;
+static bool lcdAlt = false;  // xato holatida LCD 2-qatori: xato <-> raqam navbatma-navbat
 static bool wasConnected = false;
 static bool ntpStarted = false;
 
@@ -280,6 +285,20 @@ static String buildJson(const Reading &r, bool withTime) {
   return body;
 }
 
+// Server javobidagi "boilerNo": son - qozonxona №, null - plata qozonxonaga ulanmagan.
+// Kalit umuman yo'q bo'lsa (eski server) - saqlangan qiymat o'zgarmaydi.
+// NVS ga faqat O'ZGARGANDA yoziladi (har 60 s yozilsa flash eskirardi).
+static void applyBoilerNo(const String &resp) {
+  if (resp.indexOf("\"boilerNo\"") < 0) return;
+  long no = jsonNumber(resp, "boilerNo", 0);
+  if (no < 0 || no > 99999) no = 0;  // LCD'ga sig'adigan oraliq ("Kotyol #99999 OK" = 16)
+  if (no == boilerNo) return;
+  boilerNo = no;
+  prefs.putLong("bno", no);
+  if (no) Serial.printf("[SERVER] Qozonxona raqami: #%ld\n", no);
+  else Serial.println("[SERVER] Plata qozonxonaga ulanmagan");
+}
+
 static int postReading(const Reading &r, bool withTime) {
   NetworkClientSecure tls;
   HTTPClient http;
@@ -294,6 +313,7 @@ static int postReading(const Reading &r, bool withTime) {
 
   if (code >= 200 && code < 300) {
     Serial.printf("[HTTP] Yuborildi (%d)\n", code);
+    applyBoilerNo(resp);
   } else if (code > 0) {
     Serial.printf("[HTTP] Server javobi %d: %s\n", code, resp.substring(0, 160).c_str());
   } else {
@@ -371,16 +391,38 @@ static String tempStr(float t) {
   return isnan(t) ? String("--") : String(t, 1) + (char)223;  // "45.3°" - 16 belgiga sig'adi
 }
 
+// v2.2.0: qozonxona raqami ma'lum bo'lsa (boilerNo > 0) ikkinchi qatorda ko'rinadi.
+// LCD'da "№" belgisi yo'q (HD44780), shuning uchun "#12".
+//   * hammasi joyida - raqam DOIM: "#12 12-maktab OK" (izoh sig'gancha) yoki "Kotyol #12 OK";
+//   * xato bo'lsa - xato matni KESILMASIN deb har yangilanishda (5 s) navbatma-navbat:
+//     "WiFi yo'q" <-> "Kotyol #12".
+// Raqam noma'lum bo'lsa - v2.1.0 bilan AYNI matnlar.
 static void updateLcd() {
   String l1 = "K:" + tempStr(inlet.temp) + " C:" + tempStr(outlet.temp);
+  const bool online = WiFi.status() == WL_CONNECTED;
+  const bool sent = online && lastHttpCode >= 200 && lastHttpCode < 300;
+  const bool waiting = online && lastHttpCode == ST_NONE;
   String l2;
-  if (!institutionId.length()) l2 = "Muassasa yo'q";
-  else if (WiFi.status() != WL_CONNECTED) l2 = "WiFi yo'q";
-  else if (lastHttpCode >= 200 && lastHttpCode < 300) l2 = institutionId + " OK";
-  else if (lastHttpCode == ST_NONE) l2 = institutionId + " ...";
-  else if (lastHttpCode == ST_NO_DATA) l2 = "Datchik yo'q";
-  else if (lastHttpCode > 0) l2 = "Server: " + String(lastHttpCode);
-  else l2 = "Tarmoq xato " + String(lastHttpCode);
+  if (boilerNo > 0 && (sent || waiting)) {
+    String tag = "#" + String(boilerNo);
+    const char *mark = sent ? "OK" : "...";
+    int room = 16 - (int)tag.length() - (int)strlen(mark) - 2;  // ikki bo'sh joy
+    String note = institutionId.substring(0, room > 0 ? room : 0);
+    note.trim();
+    l2 = note.length() ? tag + " " + note + " " + mark : "Kotyol " + tag + " " + mark;
+  } else {
+    if (!institutionId.length() && boilerNo <= 0) l2 = "Muassasa yo'q";
+    else if (!online) l2 = "WiFi yo'q";
+    else if (sent) l2 = institutionId + " OK";
+    else if (waiting) l2 = institutionId + " ...";
+    else if (lastHttpCode == ST_NO_DATA) l2 = "Datchik yo'q";
+    else if (lastHttpCode > 0) l2 = "Server: " + String(lastHttpCode);
+    else l2 = "Tarmoq xato " + String(lastHttpCode);
+    if (boilerNo > 0) {
+      lcdAlt = !lcdAlt;
+      if (lcdAlt) l2 = "Kotyol #" + String(boilerNo);
+    }
+  }
   lcdShow(l1, l2);
 }
 
@@ -451,6 +493,7 @@ static void handleRoot() {
   String current;
   hasSavedWifi(&current);
   String h = "<h1>Harorat qurilmasi</h1><p class=muted>Qurilma: " + deviceId + " &middot; v" FW_VERSION +
+             (boilerNo > 0 ? " &middot; Qozonxona &#8470;" + String(boilerNo) : String()) +
              (current.length() ? "<br>Hozirgi Wi-Fi: " + htmlEscape(current) : String()) + "</p><form method=post action=/save>";
   h += "<span class=f>Wi-Fi tarmog'ini tanlang</span>";
   if (cnt == 0) h += "<p class=muted>Tarmoq topilmadi. <a href=/>Qayta qidirish</a></p>";
@@ -543,6 +586,8 @@ static void enterSetupMode(const char *why) {
 static void printInfo() {
   Serial.printf("[INFO] Qurilma: %s, versiya: %s, muassasa: %s, rejim: %s\n", deviceId.c_str(), FW_VERSION,
                 institutionId.length() ? institutionId.c_str() : "(tanlanmagan)", setupMode ? "sozlash" : "ish");
+  if (boilerNo > 0) Serial.printf("[INFO] Qozonxona raqami: #%ld\n", boilerNo);
+  else Serial.println("[INFO] Qozonxona raqami: noma'lum (qozonxonaga ulanmagan yoki hali javob kelmagan)");
   Serial.printf("[INFO] AP paroli: %s\n", apPass.c_str());
   Serial.printf("[INFO] Token: %s\n", prefs.isKey("tok") ? "shaxsiy" : (strlen(API_TOKEN) ? "umumiy (secrets.h)" : "YO'Q"));
   Serial.printf("[INFO] Wi-Fi: %s, IP: %s, RSSI: %d\n",
@@ -807,6 +852,8 @@ void setup() {
   if (!validInstitution(institutionId)) institutionId = "";
   deviceToken = prefs.getString("tok", "");
   if (!validToken(deviceToken)) deviceToken = API_TOKEN;
+  boilerNo = prefs.getLong("bno", 0);
+  if (boilerNo < 0 || boilerNo > 99999) boilerNo = 0;
   Serial.printf("[INFO] Qurilma ID: %s, muassasa: %s\n", deviceId.c_str(),
                 institutionId.length() ? institutionId.c_str() : "(tanlanmagan - yuborilmaydi)");
   Serial.printf("[INFO] Server: %s\n", SERVER_URL);

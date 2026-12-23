@@ -2,7 +2,7 @@
 
 // ---- Proshivka versiyasi ----
 // Har bir yangi reliz (OTA) oldidan oshiring. Dashboardga yuklanganda versiya .bin ichidan o'qiladi.
-#define FW_VERSION "2.1.0"
+#define FW_VERSION "2.2.0"  // 2.2.0: LCD'da qozonxona raqami ("#12", server javobidagi "boilerNo")
 
 // ---- Server (Andijon viloyati issiqlik monitoringi paneli) ----
 // Manzil faqat proshivkada turadi: telefondagi sozlash sahifasidan o'zgartirib bo'lmaydi (token o'g'irlanmasligi uchun).
