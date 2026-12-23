@@ -220,6 +220,17 @@ export class CatalogsService {
   ): Promise<CatalogEntityUnion> {
     const { repo, label, entityName } = this.resolve(kind);
     const fields = this.pickFields(kind, dto);
+    if (kind === 'organizations') {
+      /*
+       * ⚠️ IDUM (ixtisoslashtirilgan maktab) — «Maktab», tur tanlanmagan
+       * yoki «Boshqa» bo'lsa ham. Faqat YARATISHDA: tahrirda admin tanlovi
+       * o'z kuchida.
+       */
+      fields.objectTypeId = await this.objectTypeDirectory.forInstitution(
+        dto.name,
+        fields.objectTypeId as string | null | undefined,
+      );
+    }
     await this.validateLocationFields(kind, fields, true);
     const saved = await this.saveUnique(repo, repo.create(fields), label);
     if (kind === 'object-types') this.objectTypeDirectory.invalidate();

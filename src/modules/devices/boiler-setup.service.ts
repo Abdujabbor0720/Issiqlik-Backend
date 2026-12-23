@@ -24,6 +24,7 @@ import { DevicesService } from './devices.service';
 import { BoilerSetupDto, SetupDeviceMode } from './dto/boiler-setup.dto';
 import { PendingDevicesService } from './pending-devices.service';
 import { DistrictDirectoryService } from '../geo/district-directory.service';
+import { ObjectTypeDirectoryService } from '../geo/object-type-directory.service';
 
 export interface BoilerSetupResult {
   boiler: Boiler;
@@ -63,6 +64,7 @@ export class BoilerSetupService {
     private readonly pending: PendingDevicesService,
     private readonly audit: AuditService,
     private readonly districts: DistrictDirectoryService,
+    private readonly objectTypeDirectory: ObjectTypeDirectoryService,
   ) {}
 
   async setup(
@@ -129,6 +131,17 @@ export class BoilerSetupService {
     if (dto.newOrganizationName && !districtKey) {
       throw new BadRequestException('Kotyol tumani topilmadi');
     }
+    /*
+     * ⚠️ IDUM (ixtisoslashtirilgan maktab) — «Maktab»: tur tanlanmasa ham u
+     * maktablar qatorida turadi (`forInstitution`). Tranzaksiyadan OLDIN —
+     * faqat keshdan o'qiydi.
+     */
+    const newOrganizationTypeId = dto.newOrganizationName
+      ? await this.objectTypeDirectory.forInstitution(
+          dto.newOrganizationName,
+          dto.newOrganizationTypeId,
+        )
+      : null;
 
     // ───────── Yozish — BITTA tranzaksiya ─────────
     let organizationCreated = false;
@@ -173,7 +186,7 @@ export class BoilerSetupService {
                   manager.getRepository(Organization).create({
                     name: dto.newOrganizationName,
                     districtKey,
-                    objectTypeId: dto.newOrganizationTypeId ?? null,
+                    objectTypeId: newOrganizationTypeId,
                     note: null,
                     phone: null,
                     isArchived: false,

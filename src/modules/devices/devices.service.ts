@@ -1094,14 +1094,20 @@ export class DevicesService {
     const existing = await find();
     if (existing) return { organization: existing, created: false };
 
-    const otherTypeId =
-      objectTypeId ?? (await this.objectTypes.resolve('other'))?.id ?? null;
+    /*
+     * ⚠️ IDUM (ixtisoslashtirilgan maktab) — «Maktab» (`forInstitution`):
+     * plata turni aytmasa yoki «Boshqa» desa ham u maktablar qatorida turadi.
+     */
+    const typeId = await this.objectTypes.forInstitution(
+      name,
+      objectTypeId ?? (await this.objectTypes.resolve('other'))?.id ?? null,
+    );
     try {
       const organization = await this.organizations.save(
         this.organizations.create({
           name,
           districtKey,
-          objectTypeId: otherTypeId,
+          objectTypeId: typeId,
           note: 'Qurilma taklifidan qo‘shildi',
           phone: null,
           isArchived: false,

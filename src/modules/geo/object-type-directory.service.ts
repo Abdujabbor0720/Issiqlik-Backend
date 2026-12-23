@@ -3,6 +3,12 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ObjectType } from '../../database/entities/catalog.entities';
 import { normalizeObjectTypeKey } from '../../helpers/device-profile.helper';
+import {
+  OBJECT_TYPE_ALIASES,
+  OTHER_TYPE_CODE,
+  SCHOOL_TYPE_CODE,
+  isSpecializedSchoolName,
+} from '../../helpers/object-type.helper';
 
 export interface ObjectTypeRecord {
   id: string;
@@ -28,10 +34,39 @@ export class ObjectTypeDirectoryService {
     private readonly types: Repository<ObjectType>,
   ) {}
 
+  /**
+   * ⚠️ Avval ANIQ kod, keyin zaxira nom (`idum` → `school`): katalogda
+   * shu kodli tur ochilsa, u ustun bo'ladi.
+   */
   async resolve(raw: unknown): Promise<ObjectTypeRecord | null> {
     const key = normalizeObjectTypeKey(raw);
     if (!key) return null;
-    return (await this.all()).find((item) => item.code === key) ?? null;
+    const items = await this.all();
+    const exact = items.find((item) => item.code === key);
+    if (exact) return exact;
+    const alias = OBJECT_TYPE_ALIASES[key];
+    return alias ? (items.find((item) => item.code === alias) ?? null) : null;
+  }
+
+  /**
+   * YANGI MUASSASA TURI — IDUM (ixtisoslashtirilgan maktab) «Maktab».
+   *
+   * ⚠️ Faqat tur NOMA'LUM bo'lsa (`null` yoki avtomatik «Boshqa») nom
+   * bo'yicha aniqlanadi; boshqa tanlangan turga tegilmaydi. Maktab turi
+   * katalogda bo'lmasa (arxivlangan) — berilgani qaytadi.
+   */
+  async forInstitution(
+    name: string | null | undefined,
+    objectTypeId: string | null | undefined,
+  ): Promise<string | null> {
+    const given = objectTypeId ?? null;
+    if (!isSpecializedSchoolName(name)) return given;
+    const items = await this.all();
+    if (given) {
+      const current = items.find((item) => item.id === given);
+      if (current && current.code !== OTHER_TYPE_CODE) return given;
+    }
+    return items.find((item) => item.code === SCHOOL_TYPE_CODE)?.id ?? given;
   }
 
   async byId(id: string | null | undefined): Promise<ObjectTypeRecord | null> {
