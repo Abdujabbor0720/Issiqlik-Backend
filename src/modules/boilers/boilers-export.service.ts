@@ -73,7 +73,11 @@ export class BoilersExportService {
     const sheet = workbook.addWorksheet('Kotyollar');
 
     sheet.columns = [
-      { header: '№', key: 'index', width: 6 },
+      /* ⚠️ «T/r» — fayldagi qator tartibi; «№» — qozonxonaning tartib
+         raqami (`seqNo`), ekrandagi «№» bilan AYNI. Ikkalasi bir nomda
+         bo'lsa, Excel va ro'yxat bir qozonxonaga ikki xil raqam berardi. */
+      { header: 'T/r', key: 'index', width: 6 },
+      { header: '№', key: 'seqNo', width: 8 },
       { header: 'Tuman / shahar', key: 'district', width: 22 },
       { header: 'Lot raqami', key: 'lot', width: 18 },
       { header: 'DXSH firma nomi', key: 'firm', width: 28 },
@@ -104,6 +108,7 @@ export class BoilersExportService {
       sheet
         .addRow({
           index: index + 1,
+          seqNo: boiler.seqNo,
           district: boiler.district?.name ?? '—',
           lot: boiler.lotNumber,
           firm: boiler.firm?.name ?? '—',

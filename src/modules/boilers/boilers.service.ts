@@ -56,6 +56,7 @@ export interface BoilerDeleteResult {
 }
 
 const SORTABLE: Record<string, string> = {
+  seqNo: 'boiler.seqNo',
   lotNumber: 'boiler.lotNumber',
   createdAt: 'boiler.createdAt',
   boilerCount: 'boiler.boilerCount',
@@ -86,14 +87,23 @@ export class BoilersService {
       qb.andWhere('boiler.is_archived = false');
     }
     if (query.search) {
+      /*
+       * ⚠️ Faqat raqam («12» yoki «№12») — matn maydonlaridan tashqari
+       * tartib raqami («№») bo'yicha ham, AYNAN (`=`). `seq_no::text ILIKE`
+       * emas: unda «12» 112, 120… raqamli qozonxonalarni ham qo'shardi.
+       */
+      const seqMatch = /^№?\s*(\d{1,9})$/.exec(query.search);
       qb.andWhere(
         `(boiler.lot_number ILIKE :q
           OR boiler.address ILIKE :q
           OR boiler.responsible_name ILIKE :q
           OR organization.name ILIKE :q
           OR firm.name ILIKE :q
-          OR brand.name ILIKE :q)`,
-        { q: `%${query.search}%` },
+          OR brand.name ILIKE :q${seqMatch ? ' OR boiler.seq_no = :seqNo' : ''})`,
+        {
+          q: `%${query.search}%`,
+          ...(seqMatch ? { seqNo: Number(seqMatch[1]) } : {}),
+        },
       );
     }
     if (query.districtIds?.length) {

@@ -67,6 +67,32 @@ export class Boiler extends BaseEntity {
   // ───────────────── Hujjat ma'lumotlari ─────────────────
 
   /**
+   * TARTIB RAQAMI («№») — qozonxona qo'shilgan NAVBAT: birinchisi 1,
+   * keyingisi 2… (biznes qarori, 2026-12-23).
+   *
+   * ⚠️ QO'LDA BERILMAYDI va o'zgartirilmaydi: bazadagi `GENERATED ALWAYS AS
+   * IDENTITY` ketma-ketligi beradi (`insert/update: false` — TypeORM uni
+   * hech qachon yozmaydi, `RETURNING` bilan o'qiydi). Parallel qo'shilgan
+   * ikki qozonxona bir xil raqam ololmaydi.
+   *
+   * ⚠️ Raqam QAYTA ISHLATILMAYDI: arxivlangan qozonxona o'z raqamini saqlaydi,
+   * butunlay o'chirilganining raqami boshqasiga berilmaydi — aks holda
+   * «12-qozonxona» deb yozilgan hujjat boshqa obyektni ko'rsatib qolardi.
+   *
+   * ⚠️ Bu KALIT EMAS: havolalar va API avvalgidek UUID bilan (`BaseEntity`).
+   */
+  @Index('UQ_boilers_seq_no', { unique: true })
+  @Column({
+    type: 'int',
+    name: 'seq_no',
+    generated: 'identity',
+    generatedIdentity: 'ALWAYS',
+    insert: false,
+    update: false,
+  })
+  seqNo!: number;
+
+  /**
    * LOT RAQAMI — xarid hujjatidagi raqam. IXTIYORIY: rasmiy ro'yxatlarda
    * ko'pincha yo'q va o'ylab topilgan raqam yozilmasligi kerak.
    * ⚠️ Yagona (unique): bitta lot ikki marta kiritilsa, kotyollar soni
