@@ -74,6 +74,12 @@ export interface IngestResult {
    */
   status: BoilerStatus | null;
   boilerAssigned: boolean;
+  /**
+   * Plata ulangan qozonxonaning tartib raqami («№», `boilers.seq_no`) —
+   * kotyol moduli uni LCD'da ko'rsatadi (proshivka v2.2.0+). `null` —
+   * plata qozonxonaga ulanmagan (yoki raqamni o'qib bo'lmadi).
+   */
+  boilerNo: number | null;
   /** O'lchovda qaysi datchik qatnashgani — qurilma jurnalida ko'rinadi. */
   probe: ProbeKind | null;
   /** Qabul qilingan xona o'lchovlari soni (yuborilmagan bo'lsa 0). */
@@ -377,9 +383,38 @@ export class TelemetryService {
       nextIntervalSec: 30,
       status: readingStatus,
       boilerAssigned: Boolean(device.boilerId),
+      boilerNo: device.boilerId
+        ? await this.boilerNumber(device.boilerId, device.deviceId)
+        : null,
       probe: classified?.probe ?? null,
       rooms: roomsAccepted,
     };
+  }
+
+  /**
+   * Qurilma ekranidagi «№» — ulangan qozonxonaning `seq_no` i.
+   *
+   * ⚠️ Xato YUTILADI (`null`): o'lchov bu paytda allaqachon saqlangan.
+   * Raqamni o'qib bo'lmagani uchun 500 qaytsa, plata yuborilgan o'lchovni
+   * «yetib bormadi» deb hisoblardi va yangi proshivkani tasdiqlamasdi
+   * (`otaTelemetryResult`) — ekrandagi raqam uchun bunday narx ortiqcha.
+   */
+  private async boilerNumber(
+    boilerId: string,
+    deviceId: string,
+  ): Promise<number | null> {
+    try {
+      const boiler = await this.boilers.findOne({
+        where: { id: boilerId },
+        select: { id: true, seqNo: true },
+      });
+      return boiler?.seqNo ?? null;
+    } catch (error) {
+      this.logger.warn(
+        `Qurilma ${deviceId}: qozonxona raqami o‘qilmadi (${String(error)})`,
+      );
+      return null;
+    }
   }
 
   /**

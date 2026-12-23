@@ -477,6 +477,23 @@ Javob kodlari — qurilma xatti-harakati shunga bog'liq:
 | **403** | qurilma ro'yxatda yo'q → «Yangi qurilmalar» ro'yxatiga tushadi |
 | **429 / 5xx** | qurilma keyinroq qayta urinadi |
 
+2xx javob tanasi — tekis JSON:
+
+```json
+{"ok":true,"nextIntervalSec":30,"status":"active","boilerAssigned":true,
+ "boilerNo":12,"probe":"both","rooms":0}
+```
+
+`boilerNo` — plata ulangan qozonxonaning **tartib raqami** (paneldagi «№»,
+`boilers.seq_no`). Kotyol moduli (v2.2.0+) uni LCD'ning 2-qatorida `#12`
+ko'rinishida chiqaradi (HD44780 da `№` belgisi yo'q) va NVS'ga (`bno`)
+yozadi — tarmoq yo'qolsa ham raqam ekranda qoladi.
+
+* `null` — plata qozonxonaga **ulanmagan** → ekranda raqam ko'rsatilmaydi.
+* Maydon umuman yo'q (eski server) → qurilma saqlangan raqamni o'zgartirmaydi.
+* Raqam o'zgarmaydi va qayta ishlatilmaydi: plata boshqa qozonxonaga
+  ko'chirilsa, keyingi javobda yangisi keladi.
+
 ### Joylashuv — PANELDAN, plata faqat TAKLIF qiladi
 
 Qurilma ↔ muassasa bog'lanishi faqat `device_id` orqali, paneldagi
