@@ -454,6 +454,12 @@ export async function buildImportPlan(
 export interface ImportResult {
   organizationsCreated: number;
   boilersCreated: number;
+  /**
+   * Har qatorda yaratilgan qozonxonalarning tartib raqami (`seqNo`, ekrandagi
+   * «№»). Faqat qozonxona yaratilgan qatorlar. ⚠️ Raqamni baza beradi
+   * (IDENTITY), reja bosqichida u NOMA'LUM — shuning uchun faqat shu yerda.
+   */
+  numbers: Array<{ excelRow: number; seqNos: number[] }>;
 }
 
 export async function applyImportPlan(
@@ -473,6 +479,7 @@ export async function applyImportPlan(
 
     let organizationsCreated = 0;
     let boilersCreated = 0;
+    const numbers: ImportResult['numbers'] = [];
     for (const row of plan.rows) {
       // ⚠️ Lock ostida QAYTA tekshiruv — reja tuzilgandan beri boshqa
       // import yoki odam shu muassasani yaratgan bo'lishi mumkin.
@@ -501,6 +508,7 @@ export async function applyImportPlan(
       if (already > 0) continue;
 
       const total = row.boilerCounts.reduce((a, b) => a + b, 0);
+      const seqNos: number[] = [];
       for (const [index, units] of row.boilerCounts.entries()) {
         const lines = [source];
         if (row.boilerCounts.length > 1) {
@@ -513,7 +521,7 @@ export async function applyImportPlan(
           lines.push(`Eski tizimdagi plata seriyasi: ${row.serial}.`);
         }
         lines.push(plan.marker);
-        await manager.getRepository(Boiler).save(
+        const saved = await manager.getRepository(Boiler).save(
           manager.getRepository(Boiler).create({
             districtId: plan.district.id,
             lotNumber: null,
@@ -523,8 +531,12 @@ export async function applyImportPlan(
             note: lines.join(' '),
           }),
         );
+        // `seq_no` — INSERT ... RETURNING bilan qaytadi (entity'da
+        // `generated: 'identity'`), qo'shimcha so'rov kerak emas.
+        if (saved.seqNo != null) seqNos.push(saved.seqNo);
         boilersCreated += 1;
       }
+      if (seqNos.length) numbers.push({ excelRow: row.excelRow, seqNos });
     }
 
     await manager.getRepository(AuditLog).save(
@@ -544,7 +556,7 @@ export async function applyImportPlan(
         },
       }),
     );
-    return { organizationsCreated, boilersCreated };
+    return { organizationsCreated, boilersCreated, numbers };
   });
 }
 
