@@ -8,6 +8,7 @@ import {
   Param,
   ParseUUIDPipe,
   Patch,
+  Post,
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -19,10 +20,13 @@ import {
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
 import { IdParamDto } from '../../common/dto/id-param.dto';
 import {
+  BindRoomModuleDto,
   RoomHistoryQueryDto,
+  RoomListQueryDto,
   RoomSummaryQueryDto,
   UpdateRoomDto,
 } from './dto/room.dto';
+import { RoomModulesService } from './room-modules.service';
 import { RoomsService } from './rooms.service';
 
 /**
@@ -42,7 +46,42 @@ import { RoomsService } from './rooms.service';
 @ApiBearerAuth('bearer')
 @Controller('rooms')
 export class RoomsController {
-  constructor(private readonly service: RoomsService) {}
+  constructor(
+    private readonly service: RoomsService,
+    private readonly modules: RoomModulesService,
+  ) {}
+
+  @Get()
+  @RequirePermissions(PERMISSIONS.BOILERS_VIEW, PERMISSIONS.DEVICES_VIEW)
+  @ApiOperation({ summary: '«Xona harorati»: xonalar va ularning modullari' })
+  list(@Query() query: RoomListQueryDto, @CurrentUser() user: AuthUser) {
+    return this.modules.list(query, user);
+  }
+
+  /*
+   * ⚠️ IKKALA ruxsat: amal modulning joyini ham (`devices.update`), binoning
+   * xonasini ham (`boilers.update`) o'zgartiradi. Bittasi yetsa, ikkinchi
+   * yo'ldagi cheklov shu tugma orqali chetlab o'tilardi.
+   */
+  @Post('modules/:id/bind')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PERMISSIONS.DEVICES_UPDATE, PERMISSIONS.BOILERS_UPDATE)
+  @ApiOperation({ summary: 'Xona modulini binodagi xonaga biriktirish' })
+  bind(
+    @Param() params: IdParamDto,
+    @Body() dto: BindRoomModuleDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.modules.bind(params.id, dto, user);
+  }
+
+  @Post('modules/:id/detach')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PERMISSIONS.DEVICES_UPDATE, PERMISSIONS.BOILERS_UPDATE)
+  @ApiOperation({ summary: 'Xona modulini xonadan ajratish' })
+  detach(@Param() params: IdParamDto, @CurrentUser() user: AuthUser) {
+    return this.modules.detach(params.id, user);
+  }
 
   /*
    * ⚠️ `summary` va `by-boiler` yo'llari `:id` DAN OLDIN — Express

@@ -5,6 +5,7 @@ import { DeviceType, OtaEventStatus } from '../../common/constants/enums';
 import type { AuthUser } from '../../common/decorators/current-user.decorator';
 import { lotRef } from '../../helpers/boiler-label.helper';
 import { formatDateTimeUz, formatDateUz } from '../../helpers/date.helpers';
+import { DEVICE_NUMBER_XLSX_FORMAT } from '../../helpers/device-number.helper';
 import { DevicesService, type DeviceRow } from './devices.service';
 import type { DeviceQueryDto } from './dto/device.dto';
 
@@ -79,15 +80,18 @@ export class DevicesExportService {
     });
 
     sheet.columns = [
-      /* «T/r» — fayldagi qator tartibi, «Nomer» — modulning tumandagi
-         raqami. Son bo'lib yoziladi, 00001 ko'rinishini format beradi:
+      /* «T/r» — fayldagi qator tartibi, «ID raqam» — modulning tumandagi
+         raqami. Son bo'lib yoziladi, ID001 ko'rinishini format beradi:
          matn bo'lsa Excel uni son sifatida saralay olmasdi. */
       { header: 'T/r', key: 'index', width: 6 },
       {
-        header: 'Nomer',
+        header: 'ID raqam',
         key: 'seqNo',
         width: 10,
-        style: { numFmt: '00000', alignment: { horizontal: 'center' } },
+        style: {
+          numFmt: DEVICE_NUMBER_XLSX_FORMAT,
+          alignment: { horizontal: 'center' },
+        },
       },
       { header: 'Tuman / shahar', key: 'district', width: 22 },
       { header: 'Qurilma identifikatori', key: 'deviceId', width: 28 },

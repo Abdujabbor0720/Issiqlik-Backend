@@ -16,7 +16,8 @@ import { SHARED_DEVICE_TOKEN } from './device-contract.env';
  *   5 — panelga kiritiladigan API kalit formati;
  *   6 — qurilma kontrakti holatlari (401/403/201/422, OTA);
  *   7 — modul nomeri: har tumanda alohida, avtomatik;
- *   8 — modullar ro'yxatini Excel'ga yuklab olish.
+ *   8 — modullar ro'yxatini Excel'ga yuklab olish;
+ *   9 — «Xona harorati»: xona modulini binodagi xonaga biriktirish.
  *
  * ⚠️ supertest `127.0.0.1` dan ulanadi — ya'ni nginx rolida. `TRUST_PROXY=
  * loopback` bilan `X-Forwarded-For` ning ENG O'NG qiymati — nginx aniqlagan
@@ -1319,7 +1320,7 @@ describe('Qurilma kontrakti — 2026-11-23 tekshiruvi (e2e)', () => {
       expect(await lastIn(a)).toBe(n);
     });
 
-    it('«00001» va «№1» qidiruvi — tuman filtri bilan aynan o‘sha modul', async () => {
+    it('«ID001», «00001» va «№1» qidiruvi — tuman filtri bilan aynan o‘sha modul', async () => {
       const find = async (search: string, districtId: string) =>
         (
           (
@@ -1331,7 +1332,7 @@ describe('Qurilma kontrakti — 2026-11-23 tekshiruvi (e2e)', () => {
           ).body.data as Array<{ deviceId: string }>
         ).map((row) => row.deviceId);
 
-      for (const search of ['00001', '№1']) {
+      for (const search of ['ID001', 'id1', '00001', '№1']) {
         expect(await find(search, a)).toEqual(['nomer-a1']);
         expect(await find(search, b)).toEqual(['nomer-b1']);
       }
@@ -1437,7 +1438,7 @@ describe('Qurilma kontrakti — 2026-11-23 tekshiruvi (e2e)', () => {
       expect(rows.map((row) => row['T/r'])).toEqual(rows.map((_, i) => i + 1));
     });
 
-    it('tuman filtri: nomer 00001 dan o‘sish tartibida, son bo‘lib yoziladi', async () => {
+    it('tuman filtri: nomer ID001 dan o‘sish tartibida, son bo‘lib yoziladi', async () => {
       const [{ id, name }] = await db.query<
         Array<{ id: string; name: string }>
       >(
@@ -1448,11 +1449,11 @@ describe('Qurilma kontrakti — 2026-11-23 tekshiruvi (e2e)', () => {
       const body = (await download({ districtId: id }).expect(200))
         .body as Buffer;
       const rows = await read(body);
-      expect(rows.map((row) => row['Nomer'])).toEqual(
+      expect(rows.map((row) => row['ID raqam'])).toEqual(
         list.data.map((row) => row.seqNo).sort((x, y) => x! - y!),
       );
       expect(rows[0]).toMatchObject({
-        Nomer: 1,
+        'ID raqam': 1,
         'Qurilma identifikatori': 'nomer-a1',
         'Tuman / shahar': name,
         Turi: 'Xona moduli',
@@ -1461,7 +1462,7 @@ describe('Qurilma kontrakti — 2026-11-23 tekshiruvi (e2e)', () => {
       });
       const book = new ExcelJS.Workbook();
       await book.xlsx.load(body as unknown as ExcelJS.Buffer);
-      expect(book.worksheets[0].getCell('B2').numFmt).toBe('00000');
+      expect(book.worksheets[0].getCell('B2').numFmt).toBe('"ID"000');
     });
 
     it('qidiruv va tur filtri ro‘yxatdagidek ishlaydi; topilmasa — faqat sarlavha', async () => {
@@ -1524,6 +1525,412 @@ describe('Qurilma kontrakti — 2026-11-23 tekshiruvi (e2e)', () => {
       const token = await createUser('excel.kuzatuvchi', 'viewer');
       await download({}, token).expect(403);
       await http.get('/api/v1/devices/export').expect(401);
+    });
+  });
+
+  // ═══════════════════ 9. XONA HARORATI ═══════════════════
+
+  describe('9 — «Xona harorati»: modulni xonaga biriktirish', () => {
+    const TOKEN = 'xona-bind-token-0123456789abcdef';
+    interface Row {
+      key: string;
+      state: string;
+      roomId: string | null;
+      name: string | null;
+      temperature: number | null;
+      humidity: number | null;
+      condition: string | null;
+      isAutoCreated: boolean;
+      canTakeModule: boolean;
+      boiler: { id: string } | null;
+      district: { id: string } | null;
+      institution: string | null;
+      module: { id: string; deviceId: string; seqNo: number | null } | null;
+    }
+    type Meta = { total: number; counts: Record<string, number> };
+    let a: { id: string; key: string };
+    let b: { id: string; key: string };
+    let school: string;
+    let clinic: string;
+    let other: string;
+
+    const boilerIn = async (
+      district: { id: string; key: string },
+      name: string,
+    ): Promise<string> => {
+      const [org]: Array<{ id: string }> = await db.query(
+        'INSERT INTO organizations (name, district_key) VALUES ($1, $2) RETURNING id',
+        [name, district.key],
+      );
+      const [boiler]: Array<{ id: string }> = await db.query(
+        `INSERT INTO boilers (district_id, organization_id) VALUES ($1, $2) RETURNING id`,
+        [district.id, org.id],
+      );
+      return boiler.id;
+    };
+
+    const list = async (
+      query: Record<string, unknown> = {},
+      token = adminToken,
+    ): Promise<{ rows: Row[]; meta: Meta }> => {
+      const res = await http
+        .get('/api/v1/rooms')
+        .query({ limit: 200, ...query })
+        .set({ Authorization: `Bearer ${token}` })
+        .expect(200);
+      return { rows: res.body.data as Row[], meta: res.body.meta as Meta };
+    };
+
+    const bind = (
+      uuid: string,
+      body: Record<string, unknown>,
+      token = adminToken,
+    ) =>
+      http
+        .post(`/api/v1/rooms/modules/${uuid}/bind`)
+        .set({ Authorization: `Bearer ${token}` })
+        .send(body);
+
+    const detach = (uuid: string) =>
+      http.post(`/api/v1/rooms/modules/${uuid}/detach`).set(auth());
+
+    const signal = (id: string, temperature: number, humidity?: number) =>
+      telemetry(
+        {
+          device_id: id,
+          room_temperature_c: temperature,
+          ...(humidity === undefined ? {} : { humidity }),
+        },
+        deviceHeaders(id, TOKEN, 'xona'),
+      ).expect(201);
+
+    const roomsOf = (
+      boilerId: string,
+    ): Promise<Array<{ id: string; name: string; sensor_key: string }>> =>
+      db.query(
+        'SELECT id, name, sensor_key FROM rooms WHERE boiler_id = $1 ORDER BY sort_order',
+        [boilerId],
+      );
+
+    const userToken = async (
+      login: string,
+      role: string,
+      districtId?: string,
+    ): Promise<string> => {
+      const password = 'Xona-Bind-2026!';
+      await http
+        .post('/api/v1/users')
+        .set(auth())
+        .send({
+          login,
+          password,
+          fullName: login,
+          role,
+          ...(districtId ? { districtId } : {}),
+        })
+        .expect(201);
+      const res = await http
+        .post('/api/v1/auth/login')
+        .send({ login, password })
+        .expect(200);
+      return res.body.data.accessToken as string;
+    };
+
+    beforeAll(async () => {
+      [a, b] = await db.query<Array<{ id: string; key: string }>>(
+        'SELECT id, key FROM districts ORDER BY key DESC LIMIT 2',
+      );
+      school = await boilerIn(a, 'Biriktirish maktabi');
+      clinic = await boilerIn(a, 'Biriktirish shifoxonasi');
+      other = await boilerIn(b, 'Begona tuman bog‘chasi');
+    });
+
+    it('yangi xona moduli ro‘yxatda «biriktirilmagan» bo‘lib, tepada turadi', async () => {
+      const uuid = await createDevice('Xona-Bind-1', TOKEN, 'xona', {
+        districtId: a.id,
+      });
+      await signal('Xona-Bind-1', 22.4, 41);
+      const { rows, meta } = await list({ districtId: a.id });
+      expect(rows[0]).toMatchObject({
+        key: uuid,
+        state: 'unbound',
+        roomId: null,
+        name: null,
+        boiler: null,
+        temperature: 22.4,
+        humidity: 41,
+        module: { id: uuid, deviceId: 'Xona-Bind-1' },
+      });
+      expect(rows[0].module?.seqNo).toEqual(expect.any(Number));
+      expect(meta.counts.unbound).toBe(
+        rows.filter((row) => row.state === 'unbound').length,
+      );
+      expect(meta.total).toBe(rows.length);
+    });
+
+    it('biriktirilganda xona darhol shu nom bilan yaratiladi, signal AYNI xonaga tushadi', async () => {
+      const [row] = (await list({ search: 'Xona-Bind-1' })).rows;
+      const uuid = row.module!.id;
+      const res = await bind(uuid, {
+        boilerId: school,
+        roomName: '  5-sinf  ',
+        note: '2-qavat',
+      }).expect(200);
+      expect(res.body.data).toMatchObject({
+        state: 'stale',
+        name: '5-sinf',
+        isAutoCreated: false,
+        institution: 'Biriktirish maktabi',
+        boiler: { id: school },
+        temperature: null,
+      });
+
+      await signal('Xona-Bind-1', 12.1);
+      const rooms = await roomsOf(school);
+      expect(rooms).toHaveLength(1);
+      expect(rooms[0]).toMatchObject({
+        name: '5-sinf',
+        sensor_key: 'xona-bind-1',
+      });
+      const after = (await list({ search: 'Xona-Bind-1' })).rows;
+      expect(after).toHaveLength(1);
+      expect(after[0]).toMatchObject({
+        state: 'cold',
+        condition: 'cold',
+        temperature: 12.1,
+      });
+      expect((await getDevice(uuid)).boilerId).toBe(school);
+    });
+
+    it('holat filtri, soni va qidiruv (xona nomi, muassasa, ID raqam) mos', async () => {
+      const all = await list({ districtId: a.id });
+      const cold = await list({ districtId: a.id, state: 'cold' });
+      expect(cold.rows.every((row) => row.state === 'cold')).toBe(true);
+      expect(cold.meta.total).toBe(all.meta.counts.cold);
+      expect(cold.meta.counts).toEqual(all.meta.counts);
+
+      const seqNo = cold.rows[0].module!.seqNo!;
+      for (const search of [
+        '5-sinf',
+        'biriktirish mak',
+        `ID${String(seqNo).padStart(3, '0')}`,
+      ]) {
+        const found = await list({ districtId: a.id, search, state: 'cold' });
+        expect(found.rows.map((row) => row.module?.deviceId)).toEqual([
+          'Xona-Bind-1',
+        ]);
+      }
+
+      const whole = await list();
+      const paged = await list({ limit: 1, page: 2 });
+      expect(paged.meta.total).toBe(whole.rows.length);
+      expect(paged.rows.map((row) => row.key)).toEqual([whole.rows[1].key]);
+    });
+
+    it('bir binoda bir xil xona nomi — 409, hech narsa yozilmaydi', async () => {
+      const uuid = await createDevice('xona-bind-2', TOKEN, 'xona', {
+        districtId: a.id,
+      });
+      const res = await bind(uuid, {
+        boilerId: school,
+        roomName: '5-SINF',
+      }).expect(409);
+      expect(JSON.stringify(res.body)).toMatch(
+        /«5-sinf» nomli xona bor.*Xona-Bind-1/,
+      );
+      expect((await getDevice(uuid)).boilerId).toBeNull();
+      expect(await roomsOf(school)).toHaveLength(1);
+    });
+
+    it('ikki kishi bir vaqtda bir xil nom bilan biriktirsa — faqat bittasi o‘tadi', async () => {
+      const ids = await Promise.all(
+        [1, 2, 3].map((i) =>
+          createDevice(`xona-poyga-${i}`, TOKEN, 'xona', { districtId: a.id }),
+        ),
+      );
+      const codes = (
+        await Promise.all(
+          ids.map((id) => bind(id, { boilerId: clinic, roomName: 'Palata' })),
+        )
+      ).map((res) => res.status);
+      expect(codes.sort()).toEqual([200, 409, 409]);
+      expect(await roomsOf(clinic)).toHaveLength(1);
+    });
+
+    it('nomini o‘zgartirish va boshqa binoga ko‘chirish: tarixli xona qoladi, bo‘shi o‘chadi', async () => {
+      const [row] = (await list({ search: 'Xona-Bind-1' })).rows;
+      const uuid = row.module!.id;
+      const renamed = await bind(uuid, {
+        boilerId: school,
+        roomName: '6-sinf',
+      }).expect(200);
+      expect(renamed.body.data).toMatchObject({
+        name: '6-sinf',
+        note: '2-qavat',
+        roomId: row.roomId,
+        temperature: 12.1,
+      });
+
+      const open = () =>
+        db.query<Array<{ n: number }>>(
+          `SELECT COUNT(*)::int AS n FROM alerts WHERE room_id = $1 AND state = 'open'`,
+          [row.roomId],
+        );
+      expect((await open())[0].n).toBe(1);
+      await bind(uuid, { boilerId: clinic, roomName: 'Qabulxona' }).expect(200);
+      // O'lchovi bor xona tarixi bilan qoladi, ogohlantirishi yopiladi.
+      expect((await roomsOf(school)).map((room) => room.name)).toEqual([
+        '6-sinf',
+      ]);
+      expect((await open())[0].n).toBe(0);
+
+      // Hali o'lchov kelmagan xona — bo'sh o'rin: qaytib ko'chganda o'chadi.
+      await bind(uuid, { boilerId: school, roomName: '6-sinf' }).expect(200);
+      expect((await roomsOf(clinic)).map((room) => room.name)).toEqual([
+        'Palata',
+      ]);
+      expect((await roomsOf(school)).map((room) => room.id)).toEqual([
+        row.roomId,
+      ]);
+    });
+
+    it('boshqa tumandagi binoga biriktirilsa — tumani va ID raqami o‘sha tumanniki', async () => {
+      const uuid = await createDevice('xona-kochadi', TOKEN, 'xona', {
+        districtId: a.id,
+      });
+      const res = await bind(uuid, { boilerId: other, roomName: 'Oshxona' });
+      expect(res.status).toBe(200);
+      const [{ n }]: Array<{ n: number }> = await db.query(
+        'SELECT device_seq AS n FROM districts WHERE id = $1',
+        [b.id],
+      );
+      expect(res.body.data).toMatchObject({
+        district: { id: b.id },
+        module: { seqNo: n },
+      });
+      expect((await getDevice(uuid)).districtId).toBe(b.id);
+    });
+
+    it('ajratish: modul «biriktirilmagan»ga qaytadi, ID raqami o‘zgarmaydi', async () => {
+      const [row] = (await list({ search: 'Xona-Bind-1' })).rows;
+      const uuid = row.module!.id;
+      const res = await detach(uuid).expect(200);
+      expect(res.body.data).toMatchObject({
+        state: 'unbound',
+        roomId: null,
+        module: { seqNo: row.module!.seqNo },
+      });
+      const left = (await list({ search: '6-sinf' })).rows;
+      expect(left).toHaveLength(1);
+      expect(left[0]).toMatchObject({ roomId: row.roomId, module: null });
+      await detach(uuid).expect(400);
+    });
+
+    it('kuygan modul o‘rniga yangisi: modulsiz xona tarixi bilan yangi modulga o‘tadi', async () => {
+      const [before] = (await list({ search: '6-sinf' })).rows;
+      // Ajratilgan zahoti: oxirgi o'lchov hali yangi, lekin xona bo'sh.
+      expect(before).toMatchObject({ module: null, canTakeModule: true });
+      const uuid = await createDevice('xona-almashdi', TOKEN, 'xona', {
+        districtId: a.id,
+      });
+      const res = await bind(uuid, { boilerId: school, roomName: '6-Sinf' });
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({
+        roomId: before.roomId,
+        name: '6-Sinf',
+        temperature: 12.1,
+        module: { deviceId: 'xona-almashdi' },
+      });
+      await signal('xona-almashdi', 25.5);
+      expect(await roomsOf(school)).toHaveLength(1);
+      expect((await list({ search: '6-Sinf' })).rows[0]).toMatchObject({
+        state: 'normal',
+        temperature: 25.5,
+      });
+      // Grafik tarixi (siyraklashtirilgan) eski modul davridan boshlanadi.
+      const [first]: Array<{ temperature: string }> = await db.query(
+        'SELECT temperature FROM room_readings WHERE room_id = $1 ORDER BY recorded_at LIMIT 1',
+        [before.roomId],
+      );
+      expect(Number(first.temperature)).toBe(12.1);
+    });
+
+    it('kotyol modulining ishlab turgan datchigi xonasi tortib olinmaydi', async () => {
+      await db.query(
+        `INSERT INTO rooms (boiler_id, sensor_key, name, last_temperature, last_reading_at)
+         VALUES ($1, 'zal-datchik', 'Sport zali', 19, now())`,
+        [school],
+      );
+      const uuid = await createDevice('xona-zal', TOKEN, 'xona', {
+        districtId: a.id,
+      });
+      const body = { boilerId: school, roomName: 'Sport zali' };
+      const canTake = async () =>
+        (await list({ search: 'Sport zali' })).rows[0].canTakeModule;
+      expect(await canTake()).toBe(false);
+      await bind(uuid, body).expect(409);
+      await db.query(
+        `UPDATE rooms SET last_reading_at = now() - interval '3 days' WHERE sensor_key = 'zal-datchik'`,
+      );
+      expect(await canTake()).toBe(true);
+      await bind(uuid, body).expect(200);
+    });
+
+    it('kotyol moduli, arxivlangan bino, bo‘sh nom — rad etiladi', async () => {
+      const kotyol = await createDevice('xona-kotyol', TOKEN, 'kotyol', {
+        districtId: a.id,
+      });
+      await bind(kotyol, { boilerId: school, roomName: '1-sinf' }).expect(400);
+      const [row] = (await list({ search: 'Xona-Bind-1', state: 'unbound' }))
+        .rows;
+      const uuid = row.module!.id;
+      await bind(uuid, { boilerId: school, roomName: '   ' }).expect(400);
+      await bind(uuid, { boilerId: 'x', roomName: '1-sinf' }).expect(400);
+      const closed = await boilerIn(a, 'Yopilgan maktab');
+      await db.query('UPDATE boilers SET is_archived = true WHERE id = $1', [
+        closed,
+      ]);
+      await bind(uuid, { boilerId: closed, roomName: '1-sinf' }).expect(400);
+      expect(await roomsOf(closed)).toHaveLength(0);
+    });
+
+    it('binosi arxivlangan modul ro‘yxatda yo‘qolib qolmaydi — qayta biriktiriladi', async () => {
+      const temporary = await boilerIn(a, 'Ko‘chirilgan maktab');
+      const uuid = await createDevice('xona-arxiv', TOKEN, 'xona', {
+        districtId: a.id,
+      });
+      await bind(uuid, { boilerId: temporary, roomName: 'Zal' }).expect(200);
+      await db.query('UPDATE boilers SET is_archived = true WHERE id = $1', [
+        temporary,
+      ]);
+      const [row] = (await list({ search: 'xona-arxiv' })).rows;
+      expect(row).toMatchObject({ state: 'unbound', boiler: null });
+      await bind(uuid, { boilerId: school, roomName: 'Zal' }).expect(200);
+    });
+
+    it('tuman mas‘uli faqat o‘z tumanini ko‘radi va biriktiradi; kuzatuvchi — faqat ko‘radi', async () => {
+      const operator = await userToken('xona.masul', 'operator', a.id);
+      const { rows } = await list({}, operator);
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) expect(row.district?.id).toBe(a.id);
+      expect((await list({ districtId: b.id }, operator)).rows).toEqual([]);
+
+      const [own] = (await list({ search: 'Xona-Bind-1', state: 'unbound' }))
+        .rows;
+      const [foreign] = (await list({ search: 'xona-kochadi' })).rows;
+      const body = { boilerId: school, roomName: 'Direktor xonasi' };
+      await bind(foreign.module!.id, body, operator).expect(404);
+      await bind(
+        own.module!.id,
+        { boilerId: other, roomName: 'Begona' },
+        operator,
+      ).expect(403);
+      await bind(own.module!.id, body, operator).expect(200);
+
+      const viewer = await userToken('xona.kuzatuvchi', 'viewer');
+      expect((await list({}, viewer)).rows.length).toBeGreaterThan(0);
+      await bind(own.module!.id, body, viewer).expect(403);
+      await http.get('/api/v1/rooms').expect(401);
     });
   });
 });

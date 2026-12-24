@@ -30,7 +30,7 @@ export class Device extends BaseEntity {
 
   /**
    * MODUL NOMERI («Nomer») — TUMAN ICHIDA qo'shilgan navbati: har tumanda
-   * birinchisi 1, keyingisi 2… Ekranda besh xonali: `00001` (biznes qarori,
+   * birinchisi 1, keyingisi 2… Ekranda uch xonali: `ID001` (biznes qarori,
    * 2026-12-24).
    *
    * ⚠️⚠️ QO'LDA BERILMAYDI: bazadagi trigger (`TRG_devices_seq_no`,
@@ -45,7 +45,7 @@ export class Device extends BaseEntity {
    * berilmaydi — aks holda plataga yozib qo'yilgan nomer boshqa modulni
    * ko'rsatib qolardi.
    *
-   * ⚠️ Bu KALIT EMAS va yolg'iz o'zi YAGONA EMAS (har tumanda `00001` bor):
+   * ⚠️ Bu KALIT EMAS va yolg'iz o'zi YAGONA EMAS (har tumanda `ID001` bor):
    * plata o'zini avvalgidek `deviceId` bilan tanitadi.
    */
   @Column({

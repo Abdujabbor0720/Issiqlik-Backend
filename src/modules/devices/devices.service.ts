@@ -29,6 +29,7 @@ import {
   sanitizeReportedText,
   type InstitutionMatchStatus,
 } from '../../helpers/device-profile.helper';
+import { parseDeviceNumber } from '../../helpers/device-number.helper';
 import { assertDistrictAccess } from '../../helpers/scope.helper';
 import { AuditService } from '../audit/audit.service';
 import { DistrictDirectoryService } from '../geo/district-directory.service';
@@ -71,7 +72,7 @@ type DistrictRef = { id: string; key: string; name: string; shortName: string };
 /** «Qurilmalar» sahifasining bitta qatori. */
 export interface DeviceRow {
   id: string;
-  /** Tuman ichidagi nomer; ekranda `00001`. Tumani noma'lum modulda `null`. */
+  /** Tuman ichidagi nomer; ekranda `ID001`. Tumani noma'lum modulda `null`. */
   seqNo: number | null;
   deviceId: string;
   name: string | null;
@@ -223,7 +224,7 @@ export class DevicesService {
    * (`filteredQuery`): fayl ekrandagidan boshqa narsani ko'rsatmaydi.
    *
    * ⚠️ Tartib ro'yxatdagidan boshqa: tuman, keyin tuman ichidagi nomer —
-   * nomer har tumanda alohida, faylda ham 00001 dan ketma-ket o'qilsin.
+   * nomer har tumanda alohida, faylda ham ID001 dan ketma-ket o'qilsin.
    */
   async listForExport(
     query: DeviceQueryDto,
@@ -293,21 +294,21 @@ export class DevicesService {
     }
     if (query.search) {
       /*
-       * ⚠️ Faqat raqam («12», «00012» yoki «№12») — matn maydonlaridan
+       * ⚠️ Nomer («ID012», «12» yoki «№12») — matn maydonlaridan
        * tashqari modul nomeri bo'yicha ham, AYNAN (`=`): «12» 112 va 120
        * nomerli modullarni qo'shmasin. Nomer har tumanda alohida — tuman
        * filtri bo'lmasa har tumanning shu nomerli moduli chiqadi.
        */
-      const seqMatch = /^№?\s*(\d{1,9})$/.exec(query.search);
+      const seqNo = parseDeviceNumber(query.search);
       qb.andWhere(
         '(device.device_id ILIKE :q OR device.name ILIKE :q ' +
           'OR device.institution_hint ILIKE :q OR boiler.lot_number ILIKE :q ' +
           'OR device.reported_institution ILIKE :q OR device.reported_mfy ILIKE :q ' +
           'OR boilerOrganization.name ILIKE :q OR deviceOrganization.name ILIKE :q' +
-          `${seqMatch ? ' OR device.seq_no = :seqNo' : ''})`,
+          `${seqNo === null ? '' : ' OR device.seq_no = :seqNo'})`,
         {
           q: `%${query.search}%`,
-          ...(seqMatch ? { seqNo: Number(seqMatch[1]) } : {}),
+          ...(seqNo === null ? {} : { seqNo }),
         },
       );
     }
