@@ -515,6 +515,7 @@ export class BoilersService {
       .leftJoin('boiler.devices', 'device')
       .addSelect([
         'device.id',
+        'device.seqNo',
         'device.deviceId',
         'device.name',
         'device.isActive',

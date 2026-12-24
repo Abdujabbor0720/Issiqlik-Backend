@@ -1172,4 +1172,181 @@ describe('Qurilma kontrakti — 2026-11-23 tekshiruvi (e2e)', () => {
       });
     });
   });
+
+  // ═══════════════════ 7. MODUL NOMERI ═══════════════════
+
+  describe('7 — modul nomeri har tumanda alohida, avtomatik', () => {
+    const TOKEN = 'nomer-test-token-0123456789abcdef';
+    let a: string;
+    let b: string;
+
+    const numberOf = async (uuid: string): Promise<number | null> =>
+      (await getDevice(uuid)).seqNo as number | null;
+
+    /** Tumanda oxirgi berilgan nomer (oldingi bo'limlar ham modul qo'shgan). */
+    const lastIn = async (districtId: string): Promise<number> => {
+      const rows: Array<{ n: number }> = await db.query(
+        'SELECT device_seq AS n FROM districts WHERE id = $1',
+        [districtId],
+      );
+      return rows[0].n;
+    };
+
+    const create = (deviceId: string, districtId?: string) =>
+      createDevice(
+        deviceId,
+        TOKEN,
+        'xona',
+        districtId ? { districtId } : undefined,
+      );
+
+    const patch = (uuid: string, body: Record<string, unknown>) =>
+      http.patch(`/api/v1/devices/${uuid}`).set(auth()).send(body).expect(200);
+
+    const createBoiler = async (districtId: string): Promise<string> => {
+      const rows: Array<{ id: string }> = await db.query(
+        'INSERT INTO boilers (district_id) VALUES ($1) RETURNING id',
+        [districtId],
+      );
+      return rows[0].id;
+    };
+
+    beforeAll(async () => {
+      // Hali birorta modul yo'q ikki tuman — nomer aynan 1 dan boshlansin.
+      const rows: Array<{ id: string }> = await db.query(
+        'SELECT id FROM districts WHERE device_seq = 0 ORDER BY key LIMIT 2',
+      );
+      expect(rows).toHaveLength(2);
+      [a, b] = rows.map((row) => row.id);
+    });
+
+    it('ikki tumanda ham 1 dan boshlanadi va bir-biriga ta‘sir qilmaydi', async () => {
+      const a1 = await create('nomer-a1', a);
+      const a2 = await create('nomer-a2', a);
+      const b1 = await create('nomer-b1', b);
+      const a3 = await create('nomer-a3', a);
+      expect(await Promise.all([a1, a2, a3].map(numberOf))).toEqual([1, 2, 3]);
+      expect(await numberOf(b1)).toBe(1);
+
+      const list = await http
+        .get('/api/v1/devices')
+        .query({ districtId: a, limit: 100 })
+        .set(auth())
+        .expect(200);
+      expect(
+        (list.body.data as Array<{ deviceId: string; seqNo: number }>)
+          .map((row) => [row.seqNo, row.deviceId])
+          .sort(),
+      ).toEqual([
+        [1, 'nomer-a1'],
+        [2, 'nomer-a2'],
+        [3, 'nomer-a3'],
+      ]);
+      expect(list.body.data[0]).not.toHaveProperty('seqDistrictId');
+    });
+
+    it('bir vaqtda qo‘shilgan 10 ta modul — takrorsiz va bo‘shliqsiz', async () => {
+      const from = await lastIn(b);
+      const ids = await Promise.all(
+        Array.from({ length: 10 }, (_, i) => create(`nomer-parallel-${i}`, b)),
+      );
+      const numbers = (await Promise.all(ids.map(numberOf))) as number[];
+      expect(numbers.sort((x, y) => x - y)).toEqual(
+        Array.from({ length: 10 }, (_, i) => from + 1 + i),
+      );
+    });
+
+    it('band identifikator (409) nomerni behuda sarflamaydi', async () => {
+      const from = await lastIn(a);
+      await http
+        .post('/api/v1/devices')
+        .set(auth())
+        .send({ deviceId: 'nomer-a1', apiKey: TOKEN, districtId: a })
+        .expect(409);
+      expect(await lastIn(a)).toBe(from);
+    });
+
+    it('tumansiz modulda nomer yo‘q, tuman belgilangach navbatdagisi beriladi', async () => {
+      const uuid = await create('nomer-tumansiz');
+      expect(await numberOf(uuid)).toBeNull();
+      const next = (await lastIn(a)) + 1;
+      await patch(uuid, { districtId: a });
+      expect(await numberOf(uuid)).toBe(next);
+    });
+
+    it('boshqa tumanga o‘tsa — yangi tumandagi nomer; oddiy tahrir nomerni o‘zgartirmaydi', async () => {
+      const uuid = await create('nomer-kochadi', a);
+      const own = await numberOf(uuid);
+      await patch(uuid, { name: 'Yangi nom' });
+      expect(await numberOf(uuid)).toBe(own);
+      const next = (await lastIn(b)) + 1;
+      await patch(uuid, { districtId: b });
+      expect(await numberOf(uuid)).toBe(next);
+    });
+
+    it('tuman kotyoldan olinadi; ajratilsa nomer qoladi; kotyol ko‘chsa — yangisi', async () => {
+      const boiler = await createBoiler(a);
+      const next = (await lastIn(a)) + 1;
+      const uuid = await createDevice('nomer-kotyolli', TOKEN, 'kotyol', {
+        boilerId: boiler,
+      });
+      expect(await numberOf(uuid)).toBe(next);
+
+      await patch(uuid, { boilerId: null });
+      expect(await numberOf(uuid)).toBe(next);
+      await patch(uuid, { boilerId: boiler });
+      expect(await numberOf(uuid)).toBe(next);
+
+      const nextB = (await lastIn(b)) + 1;
+      await db.query('UPDATE boilers SET district_id = $2 WHERE id = $1', [
+        boiler,
+        b,
+      ]);
+      expect(await numberOf(uuid)).toBe(nextB);
+    });
+
+    it('telemetriya nomerni ham, hisoblagichni ham o‘zgartirmaydi', async () => {
+      const uuid = await create('nomer-signal', a);
+      const n = await numberOf(uuid);
+      await telemetry(
+        { device_id: 'nomer-signal', room_temperature_c: 21.5 },
+        deviceHeaders('nomer-signal', TOKEN, 'xona'),
+      ).expect(201);
+      expect(await numberOf(uuid)).toBe(n);
+      expect(await lastIn(a)).toBe(n);
+    });
+
+    it('«00001» va «№1» qidiruvi — tuman filtri bilan aynan o‘sha modul', async () => {
+      const find = async (search: string, districtId: string) =>
+        (
+          (
+            await http
+              .get('/api/v1/devices')
+              .query({ search, districtId, limit: 100 })
+              .set(auth())
+              .expect(200)
+          ).body.data as Array<{ deviceId: string }>
+        ).map((row) => row.deviceId);
+
+      for (const search of ['00001', '№1']) {
+        expect(await find(search, a)).toEqual(['nomer-a1']);
+        expect(await find(search, b)).toEqual(['nomer-b1']);
+      }
+    });
+
+    it('o‘chirilgan modul nomeri boshqasiga berilmaydi', async () => {
+      const removed = await create('nomer-ochadi', a);
+      const n = (await numberOf(removed)) as number;
+      await http.delete(`/api/v1/devices/${removed}`).set(auth()).expect(204);
+      expect(await numberOf(await create('nomer-keyingi', a))).toBe(n + 1);
+    });
+
+    it('nomerni qo‘lda berib bo‘lmaydi — 400', async () => {
+      await http
+        .post('/api/v1/devices')
+        .set(auth())
+        .send({ deviceId: 'nomer-qolda', apiKey: TOKEN, seqNo: 7 })
+        .expect(400);
+    });
+  });
 });

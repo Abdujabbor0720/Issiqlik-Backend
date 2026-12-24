@@ -71,6 +71,8 @@ type DistrictRef = { id: string; key: string; name: string; shortName: string };
 /** «Qurilmalar» sahifasining bitta qatori. */
 export interface DeviceRow {
   id: string;
+  /** Tuman ichidagi nomer; ekranda `00001`. Tumani noma'lum modulda `null`. */
+  seqNo: number | null;
   deviceId: string;
   name: string | null;
   deviceType: DeviceType;
@@ -238,12 +240,23 @@ export class DevicesService {
         });
     }
     if (query.search) {
+      /*
+       * ⚠️ Faqat raqam («12», «00012» yoki «№12») — matn maydonlaridan
+       * tashqari modul nomeri bo'yicha ham, AYNAN (`=`): «12» 112 va 120
+       * nomerli modullarni qo'shmasin. Nomer har tumanda alohida — tuman
+       * filtri bo'lmasa har tumanning shu nomerli moduli chiqadi.
+       */
+      const seqMatch = /^№?\s*(\d{1,9})$/.exec(query.search);
       qb.andWhere(
         '(device.device_id ILIKE :q OR device.name ILIKE :q ' +
           'OR device.institution_hint ILIKE :q OR boiler.lot_number ILIKE :q ' +
           'OR device.reported_institution ILIKE :q OR device.reported_mfy ILIKE :q ' +
-          'OR boilerOrganization.name ILIKE :q OR deviceOrganization.name ILIKE :q)',
-        { q: `%${query.search}%` },
+          'OR boilerOrganization.name ILIKE :q OR deviceOrganization.name ILIKE :q' +
+          `${seqMatch ? ' OR device.seq_no = :seqNo' : ''})`,
+        {
+          q: `%${query.search}%`,
+          ...(seqMatch ? { seqNo: Number(seqMatch[1]) } : {}),
+        },
       );
     }
     if (query.isActive !== undefined) {
@@ -1228,6 +1241,7 @@ export class DevicesService {
 
     return {
       id: device.id,
+      seqNo: device.seqNo,
       deviceId: device.deviceId,
       name: device.name,
       deviceType: device.deviceType,

@@ -1,3 +1,4 @@
+import { Exclude } from 'class-transformer';
 import {
   Column,
   Entity,
@@ -80,6 +81,22 @@ export class District extends BaseEntity {
    */
   @Column({ type: 'jsonb', nullable: true })
   geometry!: Record<string, unknown> | null;
+
+  /**
+   * Shu tumanda berilgan OXIRGI modul nomeri (`Device.seqNo`).
+   * ⚠️ Faqat bazadagi trigger oshiradi (`DeviceSeqNo` migratsiyasi) va hech
+   * qachon kamaymaydi: o'chirilgan modul nomeri qayta berilmasin.
+   */
+  @Exclude()
+  @Column({
+    type: 'int',
+    name: 'device_seq',
+    default: 0,
+    select: false,
+    insert: false,
+    update: false,
+  })
+  deviceSeq!: number;
 
   @OneToMany(() => Boiler, (boiler) => boiler.district)
   boilers!: Boiler[];

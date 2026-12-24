@@ -15,6 +15,7 @@ import { District } from './district.entity';
  * paroldek muomala qilinadi.
  */
 @Entity('devices')
+@Index('UQ_devices_seq_no', ['seqDistrictId', 'seqNo'], { unique: true })
 export class Device extends BaseEntity {
   /**
    * Qurilma identifikatori — proshivkadagi `DEVICE_ID` («modul1»).
@@ -26,6 +27,47 @@ export class Device extends BaseEntity {
   @Index({ unique: true })
   @Column({ type: 'varchar', length: 64, name: 'device_id' })
   deviceId!: string;
+
+  /**
+   * MODUL NOMERI («Nomer») — TUMAN ICHIDA qo'shilgan navbati: har tumanda
+   * birinchisi 1, keyingisi 2… Ekranda besh xonali: `00001` (biznes qarori,
+   * 2026-12-24).
+   *
+   * ⚠️⚠️ QO'LDA BERILMAYDI: bazadagi trigger (`TRG_devices_seq_no`,
+   * `DeviceSeqNo` migratsiyasi) beradi — AMALDAGI tuman bo'yicha (kotyol
+   * tumani, aks holda modulning o'zniki). Modul boshqa tumanga o'tsa, o'sha
+   * tumandagi navbatdagi nomerni oladi. TypeORM uni hech qachon yozmaydi va
+   * `save()` natijasida ham bo'lmaydi — nomer uchun qayta o'qing.
+   *
+   * ⚠️ `null` — modulning tumani hali noma'lum.
+   *
+   * ⚠️ Nomer QAYTA ISHLATILMAYDI: o'chirilgan modulning nomeri boshqasiga
+   * berilmaydi — aks holda plataga yozib qo'yilgan nomer boshqa modulni
+   * ko'rsatib qolardi.
+   *
+   * ⚠️ Bu KALIT EMAS va yolg'iz o'zi YAGONA EMAS (har tumanda `00001` bor):
+   * plata o'zini avvalgidek `deviceId` bilan tanitadi.
+   */
+  @Column({
+    type: 'int',
+    name: 'seq_no',
+    nullable: true,
+    insert: false,
+    update: false,
+  })
+  seqNo!: number | null;
+
+  /** Nomer QAYSI tumanniki — trigger ichki ustuni, API'da chiqmaydi. */
+  @Exclude()
+  @Column({
+    type: 'uuid',
+    name: 'seq_district_id',
+    nullable: true,
+    select: false,
+    insert: false,
+    update: false,
+  })
+  seqDistrictId!: string | null;
 
   @Column({ type: 'varchar', length: 160, nullable: true })
   name!: string | null;
