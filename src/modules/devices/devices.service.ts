@@ -202,12 +202,64 @@ export class DevicesService {
     query: DeviceQueryDto,
     user?: AuthUser,
   ): Promise<PaginatedResult<DeviceRow>> {
-    const offlineBefore = new Date(Date.now() - DEVICE_OFFLINE_AFTER_MS);
-    const qb = this.baseQuery()
-      .orderBy('device.lastSeenAt', 'DESC', 'NULLS LAST')
+    const qb = await this.filteredQuery(query, user);
+    qb.orderBy('device.lastSeenAt', 'DESC', 'NULLS LAST')
       .addOrderBy('device.deviceId', 'ASC')
       .skip(query.skip)
       .take(query.limit);
+
+    const [items, total] = await qb.getManyAndCount();
+    return new PaginatedResult(
+      await this.toRows(items),
+      total,
+      query.page,
+      query.limit,
+    );
+  }
+
+  /**
+   * EXCEL UCHUN — filtrga mos HAMMA qator, sahifasiz (`page`/`limit`
+   * e'tiborga olinmaydi). Filtr va tuman chegarasi ro'yxat bilan AYNI
+   * (`filteredQuery`): fayl ekrandagidan boshqa narsani ko'rsatmaydi.
+   *
+   * ⚠️ Tartib ro'yxatdagidan boshqa: tuman, keyin tuman ichidagi nomer —
+   * nomer har tumanda alohida, faylda ham 00001 dan ketma-ket o'qilsin.
+   */
+  async listForExport(
+    query: DeviceQueryDto,
+    user?: AuthUser,
+  ): Promise<DeviceRow[]> {
+    const qb = await this.filteredQuery(query, user);
+    const rows = await this.toRows(await qb.getMany());
+    const last = Number.MAX_SAFE_INTEGER;
+    return rows.sort((x, y) => {
+      const dx = x.location.district?.name;
+      const dy = y.location.district?.name;
+      // Tumani noma'lumlar — oxirida.
+      if (dx !== dy) {
+        if (!dx) return 1;
+        if (!dy) return -1;
+        return dx.localeCompare(dy);
+      }
+      return (
+        (x.seqNo ?? last) - (y.seqNo ?? last) ||
+        x.deviceId.localeCompare(y.deviceId)
+      );
+    });
+  }
+
+  private toRows(items: DeviceWithJoins[]): Promise<DeviceRow[]> {
+    const catalog = this.catalogLookup();
+    return Promise.all(items.map((item) => this.toRow(item, catalog)));
+  }
+
+  /** Ro'yxat va Excel uchun BITTA filtr + ko'rinish chegarasi. */
+  private async filteredQuery(
+    query: DeviceQueryDto,
+    user?: AuthUser,
+  ): Promise<SelectQueryBuilder<DeviceWithJoins>> {
+    const offlineBefore = new Date(Date.now() - DEVICE_OFFLINE_AFTER_MS);
+    const qb = this.baseQuery();
 
     await this.applyVisibility(qb, user);
 
@@ -270,12 +322,7 @@ export class DevicesService {
       );
     }
 
-    const [items, total] = await qb.getManyAndCount();
-    const catalog = this.catalogLookup();
-    const rows = await Promise.all(
-      items.map((item) => this.toRow(item, catalog)),
-    );
-    return new PaginatedResult(rows, total, query.page, query.limit);
+    return qb;
   }
 
   /** Filtr uchun: tizimdagi proshivka versiyalari (ko'rinadigan qurilmalar bo'yicha). */

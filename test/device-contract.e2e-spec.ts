@@ -14,7 +14,9 @@ import { SHARED_DEVICE_TOKEN } from './device-contract.env';
  *   3 — xona moduli grafigi `room_readings` dan (eski kod faqat shu yerga yozgan);
  *   4 — «yangi muassasa: …» taklifi, normallashtirish, tasdiqlash;
  *   5 — panelga kiritiladigan API kalit formati;
- *   6 — qurilma kontrakti holatlari (401/403/201/422, OTA).
+ *   6 — qurilma kontrakti holatlari (401/403/201/422, OTA);
+ *   7 — modul nomeri: har tumanda alohida, avtomatik;
+ *   8 — modullar ro'yxatini Excel'ga yuklab olish.
  *
  * ⚠️ supertest `127.0.0.1` dan ulanadi — ya'ni nginx rolida. `TRUST_PROXY=
  * loopback` bilan `X-Forwarded-For` ning ENG O'NG qiymati — nginx aniqlagan
@@ -27,6 +29,7 @@ import { rmSync } from 'node:fs';
 import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import * as ExcelJS from 'exceljs';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
@@ -1347,6 +1350,180 @@ describe('Qurilma kontrakti — 2026-11-23 tekshiruvi (e2e)', () => {
         .set(auth())
         .send({ deviceId: 'nomer-qolda', apiKey: TOKEN, seqNo: 7 })
         .expect(400);
+    });
+  });
+
+  // ═══════════════════ 8. EXCEL ═══════════════════
+
+  describe('8 — modullarni Excel’ga yuklab olish', () => {
+    type Row = Record<string, unknown>;
+
+    const download = (query: Record<string, unknown>, token = adminToken) =>
+      http
+        .get('/api/v1/devices/export')
+        .query(query)
+        .set({ Authorization: `Bearer ${token}` })
+        .buffer(true)
+        .parse((res, done) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', () => done(null, Buffer.concat(chunks)));
+        });
+
+    /** Fayl HAQIQATAN o'qib tekshiriladi: sarlavha → qiymat. */
+    const read = async (body: Buffer): Promise<Row[]> => {
+      const book = new ExcelJS.Workbook();
+      await book.xlsx.load(body as unknown as ExcelJS.Buffer);
+      const sheet = book.getWorksheet('ESP32 modullari')!;
+      const heads = (sheet.getRow(1).values as string[]).slice(1);
+      const rows: Row[] = [];
+      sheet.eachRow((row, n) => {
+        if (n === 1) return;
+        rows.push(
+          Object.fromEntries(
+            heads.map((head, i) => [head, row.getCell(i + 1).value]),
+          ),
+        );
+      });
+      return rows;
+    };
+
+    const listAll = async (query: Record<string, unknown>) => {
+      const res = await http
+        .get('/api/v1/devices')
+        .query({ ...query, limit: 200 })
+        .set(auth())
+        .expect(200);
+      return res.body as {
+        data: Array<{ deviceId: string; seqNo: number | null }>;
+        meta: { total: number };
+      };
+    };
+
+    const createUser = async (
+      login: string,
+      role: string,
+      districtId?: string,
+    ): Promise<string> => {
+      const password = 'E2e-Export-Pass-2026!';
+      await http
+        .post('/api/v1/users')
+        .set(auth())
+        .send({ login, password, fullName: login, role, districtId })
+        .expect(201);
+      const res = await http
+        .post('/api/v1/auth/login')
+        .send({ login, password })
+        .expect(200);
+      return res.body.data.accessToken as string;
+    };
+
+    it('.xlsx keladi: HAMMA modul — sahifalash ham, 200 lik chegara ham cheklamaydi', async () => {
+      const all: Array<{ device_id: string }> = await db.query(
+        'SELECT device_id FROM devices',
+      );
+      expect(all.length).toBeGreaterThan(200);
+      expect((await listAll({})).meta.total).toBe(all.length);
+
+      const res = await download({ page: 2, limit: 5 }).expect(200);
+      expect(res.headers['content-type']).toContain('spreadsheetml.sheet');
+      expect(res.headers['content-disposition']).toMatch(
+        /filename="esp32-modullari-\d{4}-\d{2}-\d{2}\.xlsx"/,
+      );
+      const rows = await read(res.body as Buffer);
+      expect(rows.map((row) => row['Qurilma identifikatori']).sort()).toEqual(
+        all.map((row) => row.device_id).sort(),
+      );
+      expect(rows.map((row) => row['T/r'])).toEqual(rows.map((_, i) => i + 1));
+    });
+
+    it('tuman filtri: nomer 00001 dan o‘sish tartibida, son bo‘lib yoziladi', async () => {
+      const [{ id, name }] = await db.query<
+        Array<{ id: string; name: string }>
+      >(
+        `SELECT d.id, d.name FROM districts d JOIN devices x ON x.seq_district_id = d.id
+          WHERE x.device_id = 'nomer-a1'`,
+      );
+      const list = await listAll({ districtId: id });
+      const body = (await download({ districtId: id }).expect(200))
+        .body as Buffer;
+      const rows = await read(body);
+      expect(rows.map((row) => row['Nomer'])).toEqual(
+        list.data.map((row) => row.seqNo).sort((x, y) => x! - y!),
+      );
+      expect(rows[0]).toMatchObject({
+        Nomer: 1,
+        'Qurilma identifikatori': 'nomer-a1',
+        'Tuman / shahar': name,
+        Turi: 'Xona moduli',
+        Aloqa: 'Oflayn',
+        'Oxirgi telemetriya': '—',
+      });
+      const book = new ExcelJS.Workbook();
+      await book.xlsx.load(body as unknown as ExcelJS.Buffer);
+      expect(book.worksheets[0].getCell('B2').numFmt).toBe('00000');
+    });
+
+    it('qidiruv va tur filtri ro‘yxatdagidek ishlaydi; topilmasa — faqat sarlavha', async () => {
+      const found = await read(
+        (await download({ search: 'nomer-signal' }).expect(200)).body as Buffer,
+      );
+      expect(found.map((row) => row['Qurilma identifikatori'])).toEqual([
+        'nomer-signal',
+      ]);
+      expect(found[0]['Oxirgi telemetriya']).toMatch(
+        /^\d{1,2}-[a-z]+, \d{4} \d{2}:\d{2}$/,
+      );
+      const kotyol = await listAll({ deviceType: 'kotyol' });
+      expect(
+        await read(
+          (await download({ deviceType: 'kotyol' }).expect(200)).body as Buffer,
+        ),
+      ).toHaveLength(kotyol.meta.total);
+      expect(
+        await read(
+          (await download({ search: 'bunday-modul-yoq' }).expect(200))
+            .body as Buffer,
+        ),
+      ).toEqual([]);
+    });
+
+    it('fayl ichida API kalit va IP manzil yo‘q', async () => {
+      const rows = await read((await download({}).expect(200)).body as Buffer);
+      const heads = Object.keys(rows[0]).join('|');
+      expect(heads).not.toMatch(/kalit|token|IP/i);
+      const previews: Array<{ p: string }> = await db.query(
+        'SELECT DISTINCT api_key_preview AS p FROM devices WHERE length(api_key_preview) > 5',
+      );
+      const text = JSON.stringify(rows);
+      for (const { p } of previews) expect(text).not.toContain(p);
+    });
+
+    it('tuman mas‘uli faqat o‘z tumanini yuklab oladi (begona filtr — bo‘sh)', async () => {
+      const [own, other]: Array<{ id: string; name: string }> = await db.query(
+        `SELECT d.id, d.name FROM districts d JOIN devices x ON x.seq_district_id = d.id
+          WHERE x.device_id IN ('nomer-a1', 'nomer-b1') ORDER BY x.device_id`,
+      );
+      const token = await createUser('excel.masul', 'operator', own.id);
+      const rows = await read(
+        (await download({}, token).expect(200)).body as Buffer,
+      );
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) {
+        expect(String(row['Tuman / shahar'])).toContain(own.name);
+      }
+      expect(
+        await read(
+          (await download({ districtId: other.id }, token).expect(200))
+            .body as Buffer,
+        ),
+      ).toEqual([]);
+    });
+
+    it('ruxsatsiz: kuzatuvchi — 403, tokensiz — 401', async () => {
+      const token = await createUser('excel.kuzatuvchi', 'viewer');
+      await download({}, token).expect(403);
+      await http.get('/api/v1/devices/export').expect(401);
     });
   });
 });

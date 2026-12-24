@@ -9,15 +9,19 @@ import {
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { PERMISSIONS } from '../../common/constants/permissions';
 import {
   CurrentUser,
   type AuthUser,
 } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
+import { RawResponse } from '../../common/decorators/raw-response.decorator';
 import { IdParamDto } from '../../common/dto/id-param.dto';
+import { DevicesExportService } from './devices-export.service';
 import { DevicesService } from './devices.service';
 import { PendingDevicesService } from './pending-devices.service';
 import {
@@ -34,6 +38,7 @@ import {
 export class DevicesController {
   constructor(
     private readonly service: DevicesService,
+    private readonly exporter: DevicesExportService,
     private readonly pending: PendingDevicesService,
   ) {}
 
@@ -42,6 +47,22 @@ export class DevicesController {
   @ApiOperation({ summary: 'Qurilmalar ro‘yxati' })
   list(@Query() query: DeviceQueryDto, @CurrentUser() user: AuthUser) {
     return this.service.list(query, user);
+  }
+
+  /** ⚠️ `export` ham `:id` DAN OLDIN turadi — sababi pastdagi izohda. */
+  @Get('export')
+  @RequirePermissions(PERMISSIONS.DEVICES_VIEW, PERMISSIONS.REPORTS_EXPORT)
+  @RawResponse()
+  @ApiOperation({
+    summary: 'Qurilmalarni Excel’ga eksport qilish',
+    description: 'Filtrlar ro‘yxat bilan bir xil, sahifalash qo‘llanmaydi.',
+  })
+  async export(
+    @Query() query: DeviceQueryDto,
+    @CurrentUser() user: AuthUser,
+    @Res() res: Response,
+  ): Promise<void> {
+    await this.exporter.toExcel(query, user, res);
   }
 
   /*
