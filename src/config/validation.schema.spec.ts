@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { validationSchema } from './validation.schema';
 
@@ -62,7 +62,12 @@ describe('validationSchema', () => {
     expect(messages.join(' ')).toContain('openssl rand');
   });
 
-  it('haqiqiy `.env` qabul qilinadi', () => {
+  // `.env` git'da yo'q — GitHub tekshiruvida bu test o'tkazib yuboriladi.
+  const itWithEnv = existsSync(resolve(__dirname, '../..', '.env'))
+    ? it
+    : it.skip;
+
+  itWithEnv('haqiqiy `.env` qabul qilinadi', () => {
     // ⚠️ Agar bu yiqilsa, ishlab chiqish muhiti ishga tushmaydi —
     //    ya'ni test qoidani haddan tashqari qattiq qo'ygan.
     expect(validate(parseEnvFile('.env'))).toEqual([]);
