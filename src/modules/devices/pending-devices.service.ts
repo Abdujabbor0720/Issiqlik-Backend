@@ -11,6 +11,7 @@ import type { AuthUser } from '../../common/decorators/current-user.decorator';
 import { PendingDevice } from '../../database/entities/pending-device.entity';
 import { DistrictDirectoryService } from '../geo/district-directory.service';
 import { ObjectTypeDirectoryService } from '../geo/object-type-directory.service';
+import { PENDING_DEVICES_LIMIT } from './device-auth.service';
 
 export interface PendingDeviceRow {
   id: string;
@@ -80,7 +81,8 @@ export class PendingDevicesService {
     const qb = this.repo
       .createQueryBuilder('pending')
       .orderBy('pending.last_seen_at', 'DESC')
-      .take(200);
+      // Umumiy tokenli va notanish so'rovlar chegarasi alohida — ikkalasi ham sig'sin.
+      .take(PENDING_DEVICES_LIMIT * 2);
     if (!includeDismissed) qb.where('pending.is_dismissed = false');
     if (user?.role === UserRole.OPERATOR) {
       const own = await this.districts.byId(user.districtId);

@@ -17,6 +17,8 @@ import { RefreshToken } from '../../database/entities/refresh-token.entity';
 import { User } from '../../database/entities/user.entity';
 import { AuditService } from '../audit/audit.service';
 import type { ChangePasswordDto, LoginDto } from './dto/auth.dto';
+import { isLeakedPassword } from '../../helpers/password-policy.helper';
+import { LoginThrottle } from './login-throttle.service';
 import type { JwtPayload } from './strategies/jwt.strategy';
 
 export interface LoginResult {
@@ -32,15 +34,24 @@ interface RequestMeta {
 }
 
 /**
- * ⚠️ KECHIKTIRISH, BLOKLASH EMAS.
+ * HISOB DARAJASIDAGI ZAXIRA CHEGARA — ko'p manzildan parol tanlashga qarshi.
  *
- * Ketma-ket noto'g'ri urinishdan keyin hisob yopilmaydi, balki keyingi
- * urinish KECHIKTIRILADI. Bloklash «raqibning loginiga o'nta noto'g'ri
- * parol kiritib, uni tizimdan chiqarib qo'yish» hujumiga yo'l ochardi —
- * qishda tuman operatori ertalab tizimga kira olmay qolardi.
+ * ⚠️ Asosiy chegara «login + manzil» bo'yicha (`LoginThrottle`, 7 ta xato).
+ * Bu esa ataylab ancha yuqori: past bo'lsa, begona odam xodimni tizimdan
+ * chetda ushlab tura olardi. Xodim oldin kirgan manzildan bu to'siqqa
+ * umuman uchramaydi (`isKnownSource`).
  */
-const LOCK_AFTER_ATTEMPTS = 7;
-const LOCK_MINUTES = 3;
+const ACCOUNT_LOCK_AFTER = 50;
+const ACCOUNT_LOCK_MINUTES = 3;
+
+/** Paroli ochiq kodda turgan sinov hisobi — ishlab chiqarishda kirolmaydi. */
+const DEMO_LOGIN = 'operator.demo';
+
+/**
+ * Mavjud bo'lmagan login uchun solishtiriladigan xesh. Usiz javob bir zumda
+ * qaytib, vaqt farqi qaysi loginlar borligini aytib berardi.
+ */
+const DUMMY_HASH = bcrypt.hashSync(randomBytes(16).toString('hex'), 10);
 
 @Injectable()
 export class AuthService {
@@ -53,6 +64,7 @@ export class AuthService {
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
     private readonly audit: AuditService,
+    private readonly throttle: LoginThrottle,
   ) {}
 
   async login(dto: LoginDto, meta: RequestMeta): Promise<LoginResult> {
@@ -77,7 +89,7 @@ export class AuthService {
   /**
    * LOGIN + PAROL TEKSHIRUVI — panel ham, Telegram bot ham SHU yo'ldan o'tadi.
    *
-   * ⚠️⚠️ Kechiktirish (`lockedUntil`), noto'g'ri urinishlar hisobi va audit
+   * ⚠️⚠️ Kechiktirish (`LoginThrottle`), noto'g'ri urinishlar hisobi va audit
    * BITTA joyda. Bot o'z tekshiruvini yozsa, parolni bot orqali cheklovsiz
    * tanlab ko'rish mumkin bo'lardi — panel formasi esa bundan bexabar qolardi.
    *
@@ -90,6 +102,12 @@ export class AuthService {
     meta: RequestMeta & { channel?: string } = {},
   ): Promise<User> {
     const via = meta.channel ? ` (${meta.channel})` : '';
+    const source = meta.ip ?? meta.channel ?? 'nomalum';
+
+    // ⚠️ Bazadan OLDIN: javob login mavjudligiga bog'liq bo'lmasin.
+    const wait = this.throttle.secondsLeft(login, source);
+    if (wait > 0) throw this.tooManyAttempts(wait);
+
     /*
      * ⚠️ `passwordHash` ATAYLAB tanlanadi (`addSelect`): entity'da u
      * `select: false` — ya'ni boshqa hech bir so'rovda baza bo'ylab
@@ -106,7 +124,9 @@ export class AuthService {
       .where('LOWER(user.login) = LOWER(:login)', { login })
       .getOne();
 
-    if (!user) {
+    if (!user || this.isBlockedDemo(user)) {
+      await bcrypt.compare(password, DUMMY_HASH);
+      this.throttle.fail(login, source);
       await this.audit.log({
         action: AuditAction.LOGIN_FAILED,
         entityName: 'User',
@@ -125,18 +145,24 @@ export class AuthService {
       throw new UnauthorizedException('Login yoki parol noto‘g‘ri');
     }
 
-    if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
-      const seconds = Math.ceil(
-        (user.lockedUntil.getTime() - Date.now()) / 1000,
-      );
-      throw new UnauthorizedException(
-        `Juda ko‘p urinish. ${seconds} soniyadan so‘ng qayta urinib ko‘ring`,
+    if (
+      user.lockedUntil &&
+      user.lockedUntil.getTime() > Date.now() &&
+      !(await this.isKnownSource(user.id, meta.ip))
+    ) {
+      throw this.tooManyAttempts(
+        Math.ceil((user.lockedUntil.getTime() - Date.now()) / 1000),
       );
     }
 
     const matches = await bcrypt.compare(password, user.passwordHash);
     if (!matches) {
-      await this.registerFailure(user, meta, via);
+      await this.registerFailure(
+        user,
+        this.throttle.fail(login, source),
+        meta,
+        via,
+      );
       throw new UnauthorizedException('Login yoki parol noto‘g‘ri');
     }
 
@@ -146,6 +172,12 @@ export class AuthService {
       );
     }
 
+    this.throttle.clear(login, source);
+    if (isLeakedPassword(password)) {
+      this.logger.error(
+        `XAVFLI: «${user.login}» paroli ochiq kodda e'lon qilingan — darhol almashtiring`,
+      );
+    }
     if (user.failedAttempts !== 0 || user.lockedUntil) {
       await this.users.update(user.id, {
         failedAttempts: 0,
@@ -194,11 +226,23 @@ export class AuthService {
     }
 
     const user = await this.users.findOne({ where: { id: stored.userId } });
-    if (!user || !user.isActive) {
+    if (!user || !user.isActive || this.isBlockedDemo(user)) {
       throw new UnauthorizedException('Foydalanuvchi faol emas');
     }
 
-    await this.tokens.update(stored.id, { revokedAt: new Date() });
+    /*
+     * ⚠️⚠️ BIR TOKEN — BITTA YANGILASH. Shart UPDATE ning o'zida: ilgari
+     * bir vaqtda kelgan ikki so'rov (egasi va o'g'ri) ikkalasi ham yangi
+     * sessiya olardi. Panel oynalari o'zaro navbat bilan yangilaydi
+     * (`client.ts`), shuning uchun egasi bunga uchramaydi.
+     */
+    const revoked = await this.tokens.update(
+      { id: stored.id, revokedAt: IsNull() },
+      { revokedAt: new Date() },
+    );
+    if (!revoked.affected) {
+      throw new UnauthorizedException('Refresh token bekor qilingan');
+    }
 
     const tokens = await this.issueTokens(user, meta);
     return { ...tokens, user: this.toAuthUser(user) };
@@ -208,7 +252,11 @@ export class AuthService {
   async logout(rawToken: string | undefined, actor: AuthUser): Promise<void> {
     if (rawToken) {
       await this.tokens.update(
-        { tokenHash: this.hashToken(rawToken) },
+        {
+          tokenHash: this.hashToken(rawToken),
+          userId: actor.id,
+          revokedAt: IsNull(),
+        },
         { revokedAt: new Date() },
       );
     }
@@ -285,21 +333,51 @@ export class AuthService {
     };
   }
 
+  private isBlockedDemo(user: Pick<User, 'login'>): boolean {
+    return (
+      user.login.toLowerCase() === DEMO_LOGIN &&
+      this.config.get<string>('env') === 'production'
+    );
+  }
+
+  private tooManyAttempts(seconds: number): UnauthorizedException {
+    return new UnauthorizedException(
+      `Juda ko‘p urinish. ${seconds} soniyadan so‘ng qayta urinib ko‘ring`,
+    );
+  }
+
+  /** Xodim shu manzildan oldin muvaffaqiyatli kirganmi. */
+  private async isKnownSource(
+    userId: string,
+    ip: string | null | undefined,
+  ): Promise<boolean> {
+    if (!ip) return false;
+    return this.tokens.exists({
+      where: { userId, ipAddress: ip.slice(0, 64) },
+    });
+  }
+
   private async registerFailure(
     user: User,
+    attempts: number,
     meta: RequestMeta,
     via = '',
   ): Promise<void> {
-    const attempts = user.failedAttempts + 1;
-    const lockedUntil =
-      attempts >= LOCK_AFTER_ATTEMPTS
-        ? new Date(Date.now() + LOCK_MINUTES * 60_000)
-        : user.lockedUntil;
-
-    await this.users.update(user.id, {
-      failedAttempts: attempts >= LOCK_AFTER_ATTEMPTS ? 0 : attempts,
-      lockedUntil,
-    });
+    /*
+     * ⚠️ Hisob BAZANING O'ZIDA oshiriladi: «o'qi → qo'sh → yoz» shaklida
+     * parallel urinishlar bitta urinish bo'lib sanalardi.
+     */
+    await this.users
+      .createQueryBuilder()
+      .update(User)
+      .set({
+        failedAttempts: () =>
+          `CASE WHEN failed_attempts + 1 >= ${ACCOUNT_LOCK_AFTER} THEN 0 ELSE failed_attempts + 1 END`,
+        lockedUntil: () =>
+          `CASE WHEN failed_attempts + 1 >= ${ACCOUNT_LOCK_AFTER} THEN now() + interval '${ACCOUNT_LOCK_MINUTES} minutes' ELSE locked_until END`,
+      })
+      .where('id = :id', { id: user.id })
+      .execute();
 
     await this.audit.log({
       action: AuditAction.LOGIN_FAILED,

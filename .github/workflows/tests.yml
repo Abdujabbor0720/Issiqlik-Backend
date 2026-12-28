@@ -1,0 +1,49 @@
+# HAR O'ZGARISHDA TEKSHIRUV: tiplar, kod qoidalari, unit va e2e testlar.
+# Proshivka yig'ilishiga (`firmware.yml`) aloqasi yo'q, sir ishlatmaydi.
+name: Tekshiruv
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['firmware/**', '**/*.md']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: issiqlik
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: issiqlik_db
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U issiqlik"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DB_HOST: localhost
+      DB_PORT: '5432'
+      DB_USERNAME: issiqlik
+      DB_PASSWORD: ci-only
+      DB_NAME: issiqlik_db
+      JWT_ACCESS_SECRET: ci-access-secret-0123456789-0123456789
+      JWT_REFRESH_SECRET: ci-refresh-secret-0123456789-0123456789
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx eslint "{src,test}/**/*.ts"
+      - run: npm test
+      - run: npm run test:e2e

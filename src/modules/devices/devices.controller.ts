@@ -29,6 +29,7 @@ import {
   CreateDeviceDto,
   RegisterPendingDto,
   DeviceQueryDto,
+  SharedTokenDto,
   UpdateDeviceDto,
 } from './dto/device.dto';
 
@@ -191,6 +192,29 @@ export class DevicesController {
   })
   rotateKey(@Param() params: IdParamDto, @CurrentUser() actor: AuthUser) {
     return this.service.rotateKey(params.id, actor);
+  }
+
+  /**
+   * ⚠️ Ruxsat — kalit almashtirish bilan AYNI (`DEVICES_ROTATE_KEY`): bu
+   * ham qurilma qaysi kalit bilan ulana olishini hal qiladi va tuman
+   * mas'ulida bo'lmasligi kerak.
+   */
+  @Post(':id/shared-token')
+  @RequirePermissions(PERMISSIONS.DEVICES_ROTATE_KEY)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Qurilmada umumiy tokenni yopish yoki qayta ochish',
+    description:
+      'Yopish faqat qurilma SHAXSIY kalit bilan ulangandan keyin mumkin ' +
+      '(aks holda 409) — ishlab turgan qurilma uzilib qolmaydi. Shaxsiy ' +
+      'kalit ikkala holatda ham ishlayveradi.',
+  })
+  setSharedToken(
+    @Param() params: IdParamDto,
+    @Body() dto: SharedTokenDto,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.service.setSharedToken(params.id, dto.allow, actor);
   }
 
   @Delete(':id')

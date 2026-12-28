@@ -252,6 +252,47 @@ Har ishlatilishida jurnalga ogohlantirish yoziladi va ro'yxatda
 «umumiy token» belgisi ko'rinadi. Hammasi shaxsiy tokenga o'tgach,
 `DEVICE_SHARED_TOKEN` ni bo'shatib qo'yish kerak.
 
+### Shaxsiy kalitga bosqichma-bosqich o'tish
+
+Server ikkala tokenni **baravariga** qabul qiladi: qurilmaga shaxsiy
+kalit yozilgan bo'lsa ham, umumiy token unda yopilmaguncha ikkalasi
+ishlaydi. Shuning uchun ko'chish istalgan sur'atda, bittadan boriladi va
+birorta qurilma uzilmaydi. Qurilma shartnomasi (URL, sarlavhalar, JSON,
+OTA javobi) o'zgarmaydi — proshivka o'zi shaxsiy kalitni oladi, yo'q
+bo'lsa umumiyga qaytadi.
+
+1. **Qurilmalar** → «Token bo'yicha» → **«Umumiy token bilan ulanmoqda»**
+   — hali ko'chmaganlar ro'yxati.
+2. Qurilma qatorida **«Kalitni almashtirish»** → yangi kalit bir marta
+   ko'rsatiladi. Umumiy token ochiq qurilma bu paytda **uzilmaydi**
+   (oyna shuni aytadi).
+3. Kalitni USB orqali yozing: `T<kalit>` (yuqoridagi «Tokenni qurilmaga
+   yozish»).
+4. Qurilma keyingi so'rovda shaxsiy kalit bilan keladi va «Token
+   bo'yicha» → **«Shaxsiy kalitda, umumiy hali ochiq»** ro'yxatiga
+   o'tadi.
+5. Shu qatorda **«Umumiyni yopish»** → endi u FAQAT shaxsiy kalitni
+   qabul qiladi.
+   * Server yopishga faqat qurilmaning **oxirgi ulanishi shaxsiy kalit
+     bilan** bo'lgan bo'lsa ruxsat beradi (aks holda 409): hali umumiy
+     tokenda turgan yoki hech ulanmagan qurilmani yopish uni darhol uzib
+     qo'yardi.
+   * ⚠️ Yopilgandan keyin platada bo'sh `T` buyrug'i bajarilsa yoki
+     xotirasi o'chsa, u umumiy tokenga qaytadi va **401** oladi — shu
+     joydan qayta oching (**«Umumiyni ochish»**), kalitni qayta yozing,
+     keyin yana yoping.
+   * Ruxsat — «Kalitni almashtirish» bilan bir xil. Har yopish/ochish
+     audit jurnaliga yoziladi.
+6. «Umumiy token bilan ulanmoqda» va «Shaxsiy kalitda, umumiy hali ochiq»
+   ro'yxatlari bo'shagach, `.env` dagi `DEVICE_SHARED_TOKEN` ni bo'shating
+   va backend'ni qayta ishga tushiring. Shundan keyin umumiy token hech
+   qayerda ishlamaydi.
+
+⚠️ Umumiy tokenni server tomonda **avtomatik** yopish YO'Q (masalan,
+«shaxsiy kalit bilan keldi — demak yopamiz»): proshivka NVS'dagi kalit
+yo'qolsa umumiyga qaytadi va avtomat yopish uni jimgina uzib qo'yardi.
+Qaror har doim odamniki.
+
 > ⚠️ Nima uchun shunday qattiq: umumiy token bitta platadan o'g'irlansa,
 > uning egasi **butun viloyat** nomidan soxta harorat yuborishi mumkin.
 

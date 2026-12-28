@@ -41,7 +41,9 @@ Kompyuter qayta yoqilgach `npm run pg:start` kerak (`pg:stop`,
 **Birinchi kirish:** `.env` dagi `ADMIN_LOGIN` / `ADMIN_PASSWORD` (faqat
 bazada `super_admin` yo'q bo'lsa o'qiladi). Haqiqiy parolni bu faylga
 yozmang. Demo tuman mas'uli (faqat `npm run seed` bilan):
-`operator.demo` / `operator2026` — Asaka tumani.
+`operator.demo` / `operator2026` — Asaka tumani. ⚠️ Faqat ishlab chiqish
+uchun: `NODE_ENV=production` da seed ishlamaydi va bu hisob tizimga kira
+olmaydi. Zaxira nusxa: [`docs/ZAXIRA-NUSXA.md`](docs/ZAXIRA-NUSXA.md).
 
 ---
 

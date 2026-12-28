@@ -22,6 +22,13 @@ import {
   DEVICE_API_KEY_PATTERN,
 } from '../device-key.service';
 
+/**
+ * ⚠️ Dekoratorlar klass e'lon qilinayotganda bajariladi — konstanta
+ * undan OLDIN turishi shart.
+ */
+export const DEVICE_TOKEN_KINDS = ['personal', 'shared', 'none'] as const;
+export type DeviceTokenKindFilter = (typeof DEVICE_TOKEN_KINDS)[number];
+
 export class CreateDeviceDto {
   @ApiProperty({
     description: 'Proshivkadagi DEVICE_ID',
@@ -171,6 +178,33 @@ export class DeviceQueryDto extends PaginationDto {
   @IsBoolean()
   @IsOptional()
   hasSuggestion?: boolean;
+
+  /**
+   * OXIRGI ulanishdagi token turi: `shared` — hali umumiy token bilan
+   * (shaxsiy kalit yozilmagan), `personal` — shaxsiy kalit bilan, `none` —
+   * hali ulanmagan. Shaxsiy kalitga ko'chishni kuzatish uchun.
+   */
+  @ApiPropertyOptional({ enum: DEVICE_TOKEN_KINDS })
+  @IsIn(DEVICE_TOKEN_KINDS)
+  @IsOptional()
+  tokenKind?: DeviceTokenKindFilter;
+
+  /** Umumiy token shu qurilmada hali OCHIQmi (`allowSharedToken`). */
+  @ApiPropertyOptional()
+  @Transform(toOptionalBoolean)
+  @IsBoolean()
+  @IsOptional()
+  sharedTokenOpen?: boolean;
+}
+
+/**
+ * BITTA QURILMADA UMUMIY TOKENNI YOPISH (`false`) yoki QAYTA OCHISH (`true`).
+ * Qoida — `decideSharedTokenChange` (`helpers/shared-token.helper.ts`).
+ */
+export class SharedTokenDto {
+  @ApiProperty({ description: 'true — umumiy token ochiq, false — yopiq' })
+  @IsBoolean()
+  allow!: boolean;
 }
 
 export const DEVICE_STATUSES = ['online', 'offline'] as const;

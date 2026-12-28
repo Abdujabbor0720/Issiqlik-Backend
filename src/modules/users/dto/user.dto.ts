@@ -12,6 +12,7 @@ import {
   MinLength,
   ValidateIf,
 } from 'class-validator';
+import { IsSafePassword } from '../../../common/decorators/safe-password.decorator';
 import { UserRole } from '../../../common/constants/enums';
 import { PaginationDto } from '../../../common/dto/pagination.dto';
 import {
@@ -32,8 +33,7 @@ export class CreateUserDto {
 
   @ApiProperty({ minLength: 8 })
   @IsString()
-  @MinLength(8, { message: 'Parol kamida 8 belgi bo‘lishi kerak' })
-  @MaxLength(128)
+  @IsSafePassword()
   password!: string;
 
   @ApiProperty()
@@ -126,8 +126,7 @@ export class UpdateUserDto extends PartialType(CreateUserDto) {
 export class ResetPasswordDto {
   @ApiProperty({ minLength: 8 })
   @IsString()
-  @MinLength(8, { message: 'Parol kamida 8 belgi bo‘lishi kerak' })
-  @MaxLength(128)
+  @IsSafePassword()
   newPassword!: string;
 }
 

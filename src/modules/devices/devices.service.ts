@@ -30,6 +30,10 @@ import {
   type InstitutionMatchStatus,
 } from '../../helpers/device-profile.helper';
 import { parseDeviceNumber } from '../../helpers/device-number.helper';
+import {
+  decideSharedTokenChange,
+  SHARED_TOKEN_REJECT_MESSAGE,
+} from '../../helpers/shared-token.helper';
 import { assertDistrictAccess } from '../../helpers/scope.helper';
 import { AuditService } from '../audit/audit.service';
 import { DistrictDirectoryService } from '../geo/district-directory.service';
@@ -316,6 +320,18 @@ export class DevicesService {
       qb.andWhere('device.is_active = :isActive', { isActive: query.isActive });
     }
     if (query.unassigned) qb.andWhere('device.boiler_id IS NULL');
+    if (query.tokenKind === 'none') {
+      qb.andWhere('device.last_token_kind IS NULL');
+    } else if (query.tokenKind) {
+      qb.andWhere('device.last_token_kind = :tokenKind', {
+        tokenKind: query.tokenKind,
+      });
+    }
+    if (query.sharedTokenOpen !== undefined) {
+      qb.andWhere('device.allow_shared_token = :sharedTokenOpen', {
+        sharedTokenOpen: query.sharedTokenOpen,
+      });
+    }
     if (query.hasSuggestion) {
       qb.andWhere(
         '((COALESCE(boiler.district_id, device.district_id) IS NULL AND device.reported_district IS NOT NULL) ' +
@@ -933,6 +949,75 @@ export class DevicesService {
     });
 
     return { device: await this.getRow(id, actor), apiKey };
+  }
+
+  /**
+   * BITTA QURILMADA UMUMIY TOKENNI YOPISH / QAYTA OCHISH.
+   *
+   * Qoida — `decideSharedTokenChange`: yopish faqat qurilma SHAXSIY kalit
+   * bilan ulangani ko'ringanda (aks holda u shu bosishda uzilardi).
+   *
+   * ⚠️⚠️ YOZUV SHARTLI (compare-and-swap): o'qish va yozish orasida qurilma
+   * umumiy token bilan ulanib ulgursa (`last_token_kind` o'zgarsa), yopish
+   * YOZILMAYDI — 409. Busiz tekshiruv o'tib, ishlab turgan qurilma baribir
+   * uzilib qolishi mumkin edi.
+   *
+   * ⚠️ Shaxsiy kalitga TEGILMAYDI: u ikkala holatda ham ishlayveradi.
+   * Qurilma autentifikatsiyasi har so'rovda bazadan o'qiydi (kesh yo'q) —
+   * o'zgarish keyingi signaldan amal qiladi.
+   */
+  async setSharedToken(
+    id: string,
+    allow: boolean,
+    actor: AuthUser,
+  ): Promise<DeviceRow> {
+    const device = await this.findOneVisible(id, actor);
+    const decision = decideSharedTokenChange({
+      allow,
+      current: device.allowSharedToken,
+      lastTokenKind: device.lastTokenKind,
+      sharedEnabled: this.sharedTokenEnabled(),
+    });
+
+    if (decision.kind === 'reject') {
+      const message = SHARED_TOKEN_REJECT_MESSAGE[decision.reason];
+      throw decision.reason === 'shared_disabled'
+        ? new BadRequestException(message)
+        : new ConflictException(message);
+    }
+    if (decision.kind === 'noop') return this.getRow(id, actor);
+
+    const qb = this.repo
+      .createQueryBuilder()
+      .update(Device)
+      .set({ allowSharedToken: decision.allow })
+      .where('id = :id', { id })
+      .andWhere('allow_shared_token = :current', {
+        current: device.allowSharedToken,
+      });
+    if (!decision.allow) qb.andWhere("last_token_kind = 'personal'");
+
+    const result = await qb.execute();
+    if (!result.affected) {
+      throw new ConflictException(
+        'Qurilma holati shu payt o‘zgardi (u boshqa token bilan ulandi yoki ' +
+          'boshqa foydalanuvchi o‘zgartirdi) — sahifani yangilab, qayta urinib ko‘ring',
+      );
+    }
+
+    await this.audit.log({
+      actor,
+      action: AuditAction.UPDATE,
+      entityName: 'Device',
+      entityId: id,
+      summary: decision.allow
+        ? `Qurilma ${device.deviceId}: umumiy token QAYTA OCHILDI`
+        : `Qurilma ${device.deviceId}: umumiy token yopildi — faqat shaxsiy kalit`,
+      before: { allowSharedToken: device.allowSharedToken },
+      after: { allowSharedToken: decision.allow },
+    });
+
+    return this.getRow(id, actor);
   }
 
   async remove(id: string, actor: AuthUser): Promise<void> {

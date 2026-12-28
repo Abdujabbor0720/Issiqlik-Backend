@@ -80,6 +80,12 @@ interface SocketAuth {
 /** Autentifikatsiyalangan socketlarni qayta tekshirish oralig'i. */
 const REVALIDATE_MS = 60_000;
 
+/** Tokensiz mijozga «qayta ulaning» deyishdan oldingi kechikish. */
+const REAUTH_DELAY_MS = 1_000;
+
+/** Shu vaqt ichida qayta ulanmagan tokensiz socket uziladi. */
+const UNAUTHENTICATED_TTL_MS = 15_000;
+
 /** Viloyat darajasidagi rollar — barcha XAVF hodisalari. */
 const REGION_ROLES: readonly UserRole[] = [
   UserRole.SUPER_ADMIN,
@@ -130,7 +136,7 @@ export class RealtimeGateway
 
   async handleConnection(client: Socket): Promise<void> {
     /*
-     * ⚠️⚠️ TOKEN BILAN ULANISH — XAVF hodisalari FAQAT shunda keladi.
+     * ⚠️⚠️ FAQAT TOKEN BILAN: tokensiz mijozga birorta hodisa kelmaydi.
      * Xona TOKENDAGI emas, BAZADAGI foydalanuvchidan quriladi (rol,
      * tuman, tashkilot): so'rovdagi `districtId` ga ishonilmaydi, aks
      * holda istalgan mijoz boshqa tumanning XAVF larini tinglab olardi
@@ -144,30 +150,34 @@ export class RealtimeGateway
           userId: result.user.id,
           expiresAt: result.expiresAt,
         };
-        void client.join([
-          ...this.privilegedRooms(result.user),
-          ...this.legacyRooms(result.user),
-        ]);
+        void client.join([...this.roomsOf(result.user)]);
         return;
       }
-      // ⚠️ Yaroqsiz token — ULANISH UZILMAYDI (eski xulq), faqat XAVF xonalarisiz.
-      client.emit('auth:error', { message: 'Token yaroqsiz yoki eskirgan' });
     }
+    this.rejectUnauthenticated(client);
+  }
 
-    /*
-     * ⚠️ Mijoz TUMAN XONASIGA qo'shiladi (`district:<id>`). Tuman
-     * operatori butun viloyat hodisalarini olmasligi kerak: bu ham
-     * ortiqcha tarmoq, ham uning ko'rishi shart bo'lmagan ma'lumot.
-     *
-     * ⚠️ Bu — ESKI (tokensiz) yo'l, mavjud panel shunday ulanadi va u
-     * o'zgarmaydi: bu yerga faqat kotyol holati keladi, XAVF EMAS.
-     */
-    const districtId = client.handshake.query.districtId;
-    if (typeof districtId === 'string' && districtId) {
-      void client.join(`district:${districtId}`);
-    } else {
-      void client.join('region');
-    }
+  /**
+   * TOKENSIZ YOKI YAROQSIZ TOKENLI ULANISH — HECH QANDAY XONA YO'Q.
+   *
+   * ⚠️⚠️ Ilgari bunday mijoz `region` yoki so'ragan `district:<id>` xonasiga
+   * qo'shilardi: istalgan begona odam viloyatdagi kotyollar holati va
+   * haroratini parolsiz jonli tinglay olardi.
+   *
+   * ⚠️ `auth:expired` ataylab yuboriladi: panel (eski versiyasi ham) unga
+   * javoban tokenni yangilab qayta ulanadi — muddati o'tgan token bilan
+   * qayta ulangan operator jonli yangilanishsiz qolib ketmaydi. Kechikish
+   * bilan: baza vaqtincha javob bermasa, panel tinimsiz halqaga tushmasin.
+   */
+  private rejectUnauthenticated(client: Socket): void {
+    client.emit('auth:error', { message: 'Token yaroqsiz yoki eskirgan' });
+    setTimeout(() => {
+      if (!client.connected) return;
+      client.emit('auth:expired', { message: 'Qayta ulanish kerak' });
+    }, REAUTH_DELAY_MS).unref();
+    setTimeout(() => {
+      if (client.connected) client.disconnect(true);
+    }, UNAUTHENTICATED_TTL_MS).unref();
   }
 
   handleDisconnect(client: Socket): void {
@@ -276,6 +286,13 @@ export class RealtimeGateway
     return REGION_ROLES.includes(user.role) ? ['region'] : [];
   }
 
+  /** Foydalanuvchi tinglashi mumkin bo'lgan HAMMA xona. */
+  private roomsOf(
+    user: Pick<User, 'id' | 'role' | 'districtId' | 'agencyId'>,
+  ): string[] {
+    return [...this.privilegedRooms(user), ...this.legacyRooms(user)];
+  }
+
   afterInit(): void {
     this.revalidateTimer = setInterval(() => {
       this.revalidate().catch((error: unknown) =>
@@ -299,7 +316,7 @@ export class RealtimeGateway
    * turadi. Busiz faolsizlantirilgan xodim, boshqa tumanga o'tkazilgan
    * mas'ul yoki muddati o'tgan token egasi brauzer yopilguncha XAVF
    * larni tinglayverardi. Endi xonalar BAZADAGI joriy holatga moslanadi:
-   * vakolat qolmasa — XAVF xonalaridan chiqariladi va `auth:expired`
+   * vakolat qolmasa — HAMMA xonadan chiqariladi va `auth:expired`
    * yuboriladi (mijoz yangi token bilan qayta ulanadi).
    */
   private async revalidate(): Promise<void> {
@@ -329,11 +346,10 @@ export class RealtimeGateway
       const auth = auths[index];
       const user = byId.get(auth.userId);
       const valid = !!user?.isActive && auth.expiresAt > now;
-      const desired = valid && user ? this.privilegedRooms(user) : [];
+      const desired = valid && user ? this.roomsOf(user) : [];
       for (const room of socket.rooms) {
-        const privileged =
-          room.startsWith('incidents:') || room.startsWith('user:');
-        if (privileged && !desired.includes(room)) socket.leave(room);
+        // `socket.id` — socket.io ning o'z shaxsiy xonasi, unga tegilmaydi.
+        if (room !== socket.id && !desired.includes(room)) socket.leave(room);
       }
       const missing = desired.filter((room) => !socket.rooms.has(room));
       if (missing.length > 0) socket.join(missing);
@@ -358,8 +374,14 @@ export class RealtimeGateway
     this.server.to(`district:${event.districtId}`).emit('boiler:status', event);
   }
 
-  emitAlert(event: AlertEvent): void {
+  /**
+   * ⚠️⚠️ OGOHLANTIRISH — `boiler:status` bilan AYNI kesim: viloyat va SHU
+   * tuman. Ilgari u hamma ulangan mijozga ketardi. Tuman noma'lum bo'lsa
+   * faqat viloyat darajasiga boradi.
+   */
+  emitAlert(event: AlertEvent, districtId: string | null): void {
     if (!this.server) return;
-    this.server.emit('alert:new', event);
+    const rooms = ['region', ...(districtId ? [`district:${districtId}`] : [])];
+    this.server.to(rooms).emit('alert:new', event);
   }
 }

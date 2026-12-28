@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsNotEmpty, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import { IsSafePassword } from '../../../common/decorators/safe-password.decorator';
 import { trim } from '../../../common/dto/transforms';
 
 export class LoginDto {
@@ -39,8 +40,7 @@ export class ChangePasswordDto {
 
   @ApiProperty({ minLength: 8 })
   @IsString()
-  @MinLength(8, { message: 'Yangi parol kamida 8 belgi bo‘lishi kerak' })
-  @MaxLength(128)
+  @IsSafePassword()
   newPassword!: string;
 }
 

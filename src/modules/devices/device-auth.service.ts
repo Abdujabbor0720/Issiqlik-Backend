@@ -87,13 +87,20 @@ export interface DeviceRequestMeta {
 }
 
 /**
- * KUTISH RO'YXATI CHEGARASI.
+ * KUTISH RO'YXATI CHEGARASI — umumiy tokenli va notanish so'rovlar uchun
+ * ALOHIDA.
  *
- * ⚠️ Begona odam tasodifiy identifikatorlar bilan so'rov yuborib, jadvalni
- * cheksiz to'ldirishi mumkin. Chegaraga yetganda YANGI qator yozilmaydi,
- * mavjudlari esa yangilanaveradi.
+ * ⚠️⚠️ Begona odam tasodifiy identifikatorlar bilan ro'yxatni to'ldirsa,
+ * ilgari haqiqiy yangi platalar ham unga tusha olmay qolardi. Endi:
+ *   • umumiy tokenni BILGAN plata o'z chegarasiga ega — begona unga tegmaydi;
+ *   • notanish token — bitta IP dan ko'pi bilan `PENDING_PER_IP_LIMIT` ta;
+ *   • ro'yxat to'lsa, eng kam urinib, eng uzoq jim turgan notanish yozuv
+ *     o'rnini bo'shatadi. Doimiy urinayotgan plata (`PENDING_KEEP_ATTEMPTS`)
+ *     o'chirilmaydi.
  */
-const PENDING_DEVICES_LIMIT = 200;
+export const PENDING_DEVICES_LIMIT = 200;
+const PENDING_PER_IP_LIMIT = 30;
+const PENDING_KEEP_ATTEMPTS = 5;
 
 /** Bir xil ogohlantirish bitta qurilma uchun shundan tez-tez yozilmaydi. */
 const TYPE_WARN_INTERVAL_MS = 30 * 60_000;
@@ -380,10 +387,9 @@ export class DeviceAuthService implements OnModuleInit {
         return;
       }
 
-      const open = await this.pending.count({ where: { isDismissed: false } });
-      if (open >= PENDING_DEVICES_LIMIT) {
+      if (!(await this.hasPendingRoom(shared, fields.lastIpAddress ?? null))) {
         this.logger.warn(
-          `Kutish ro‘yxati to‘ldi (${PENDING_DEVICES_LIMIT}) — ${deviceId} yozilmadi`,
+          `Kutish ro‘yxati chegarasi to‘ldi — ${deviceId} yozilmadi`,
         );
         return;
       }
@@ -403,5 +409,43 @@ export class DeviceAuthService implements OnModuleInit {
           (error instanceof Error ? error.message : String(error)),
       );
     }
+  }
+
+  /** Yangi so'rovga joy bormi (kerak bo'lsa eskirgan notanishini o'chiradi). */
+  private async hasPendingRoom(
+    shared: boolean,
+    ip: string | null,
+  ): Promise<boolean> {
+    if (shared) {
+      const open = await this.pending.count({
+        where: { isDismissed: false, tokenKind: 'shared' },
+      });
+      return open < PENDING_DEVICES_LIMIT;
+    }
+
+    // ⚠️ `token_kind` bo'sh eski qatorlar ham notanish hisoblanadi.
+    const strangers = () =>
+      this.pending
+        .createQueryBuilder('pending')
+        .where('pending.is_dismissed = false')
+        .andWhere(`pending.token_kind IS DISTINCT FROM 'shared'`);
+
+    if (ip) {
+      const fromIp = await strangers()
+        .andWhere('pending.last_ip_address = :ip', { ip })
+        .getCount();
+      if (fromIp >= PENDING_PER_IP_LIMIT) return false;
+    }
+    if ((await strangers().getCount()) < PENDING_DEVICES_LIMIT) return true;
+
+    const stale = await strangers()
+      .andWhere('pending.attempts < :keep', { keep: PENDING_KEEP_ATTEMPTS })
+      .orderBy('pending.attempts', 'ASC')
+      .addOrderBy('pending.last_seen_at', 'ASC')
+      .limit(1)
+      .getOne();
+    if (!stale) return false;
+    await this.pending.delete(stale.id);
+    return true;
   }
 }

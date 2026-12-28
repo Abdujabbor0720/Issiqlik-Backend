@@ -69,6 +69,16 @@ const sha256 = (value: string): string =>
   createHash('sha256').update(value.trim()).digest('hex');
 
 async function main(): Promise<void> {
+  /*
+   * ⚠️⚠️ ISHLAB CHIQARISHDA TO'XTAYDI: seed paroli va qurilma kaliti ochiq
+   * kodda turgan demo hisob va demo qurilma yaratadi.
+   */
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'Demo ma’lumot ishlab chiqarish bazasiga yozilmaydi (NODE_ENV=production)',
+    );
+  }
+
   const ds = await AppDataSource.initialize();
   console.log('▶ Baza ulandi');
 
@@ -207,7 +217,7 @@ async function main(): Promise<void> {
         }),
       );
       console.log(
-        `✔ Demo tuman mas‘uli: operator.demo / operator2026 (${demoDistrict.name})`,
+        `✔ Demo tuman mas‘uli: operator.demo (${demoDistrict.name}), paroli README’da`,
       );
     }
   }

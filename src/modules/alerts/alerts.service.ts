@@ -1,5 +1,10 @@
 import { lotRef } from '../../helpers/boiler-label.helper';
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Subject } from 'rxjs';
 import { In, Repository } from 'typeorm';
@@ -13,6 +18,7 @@ import {
 import type { AuthUser } from '../../common/decorators/current-user.decorator';
 import { PaginatedResult } from '../../common/dto/pagination.dto';
 import { Alert } from '../../database/entities/alert.entity';
+import { Boiler } from '../../database/entities/boiler.entity';
 import { isUniqueViolation } from '../../helpers/db-errors.helper';
 import { temperatureDelta } from '../../helpers/probe-reading.helper';
 import { applyDistrictScope } from '../../helpers/scope.helper';
@@ -128,15 +134,7 @@ export class AlertsService {
       }),
     );
 
-    this.realtime.emitAlert({
-      alertId: alert.id,
-      boilerId: alert.boilerId,
-      lotNumber: input.lotNumber,
-      type: alert.type,
-      severity: alert.severity,
-      message: alert.message,
-      at: input.now.toISOString(),
-    });
+    await this.announce(alert, input.lotNumber, input.now);
     this.changes$.next(input.boilerId);
   }
 
@@ -219,15 +217,7 @@ export class AlertsService {
           }),
         );
 
-        this.realtime.emitAlert({
-          alertId: alert.id,
-          boilerId: alert.boilerId,
-          lotNumber: input.lotNumber,
-          type: alert.type,
-          severity: alert.severity,
-          message: alert.message,
-          at: input.now.toISOString(),
-        });
+        await this.announce(alert, input.lotNumber, input.now);
         opened += 1;
       } catch (error) {
         /*
@@ -378,16 +368,39 @@ export class AlertsService {
     return new PaginatedResult(items, total, query.page, query.limit);
   }
 
+  /**
+   * «KO'RIB CHIQILDI» — faqat O'Z tumanidagi OCHIQ ogohlantirish.
+   *
+   * ⚠️⚠️ TUMAN CHEGARASI: ilgari bu yerda yo'q edi — tuman mas'uli begona
+   * tuman ogohlantirishini ID orqali yopib qo'ya olardi. Begonasi — 404
+   * (borligi ham aytilmaydi, `findOneVisible` bilan AYNI qoida).
+   *
+   * ⚠️ Yopilgan (RESOLVED) ogohlantirishga tegilmaydi: ilgari u qayta
+   * «ko'rib chiqilmoqda» ga o'tib, tugagan muammo ochiq bo'lib qolardi.
+   * Shart UPDATE ning o'zida — parallel yopilish ham ushlanadi.
+   */
   async acknowledge(id: string, note: string, actor: AuthUser): Promise<Alert> {
-    const alert = await this.repo.findOne({ where: { id } });
-    if (!alert) throw new NotFoundException('Ogohlantirish topilmadi');
+    const qb = this.repo
+      .createQueryBuilder('alert')
+      .innerJoin('alert.boiler', 'boiler')
+      .where('alert.id = :id', { id });
+    applyDistrictScope(qb, actor, 'boiler.district_id');
+    if (!(await qb.getOne())) {
+      throw new NotFoundException('Ogohlantirish topilmadi');
+    }
 
-    await this.repo.update(id, {
-      state: AlertState.ACKNOWLEDGED,
-      acknowledgedAt: new Date(),
-      acknowledgedById: actor.id,
-      ackNote: note,
-    });
+    const result = await this.repo.update(
+      { id, state: In([AlertState.OPEN, AlertState.ACKNOWLEDGED]) },
+      {
+        state: AlertState.ACKNOWLEDGED,
+        acknowledgedAt: new Date(),
+        acknowledgedById: actor.id,
+        ackNote: note,
+      },
+    );
+    if (!result.affected) {
+      throw new ConflictException('Ogohlantirish allaqachon yopilgan');
+    }
 
     return this.repo.findOneOrFail({ where: { id } });
   }
@@ -424,6 +437,44 @@ export class AlertsService {
   }
 
   // ───────────────── ichki ─────────────────
+
+  /**
+   * YANGI OGOHLANTIRISHNI PANELGA AYTISH — viloyat va kotyol tumaniga.
+   *
+   * ⚠️ XATO YUTILADI: jonli xabar — yon ta'sir. Ogohlantirish allaqachon
+   * yozilgan; bu yerdagi xato telemetriya oqimiga chiqmasligi kerak.
+   */
+  private async announce(
+    alert: Alert,
+    lotNumber: string | null,
+    now: Date,
+  ): Promise<void> {
+    let districtId: string | null = null;
+    try {
+      const boiler = await this.repo.manager.findOne(Boiler, {
+        where: { id: alert.boilerId },
+        select: { id: true, districtId: true },
+      });
+      districtId = boiler?.districtId ?? null;
+    } catch (error) {
+      this.logger.warn(
+        'Ogohlantirish tumani aniqlanmadi: ' +
+          (error instanceof Error ? error.message : String(error)),
+      );
+    }
+    this.realtime.emitAlert(
+      {
+        alertId: alert.id,
+        boilerId: alert.boilerId,
+        lotNumber,
+        type: alert.type,
+        severity: alert.severity,
+        message: alert.message,
+        at: now.toISOString(),
+      },
+      districtId,
+    );
+  }
 
   /**
    * QAYSI MUAMMO HAQIDA XABAR BERISH.

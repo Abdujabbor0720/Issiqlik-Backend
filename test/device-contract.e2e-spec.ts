@@ -17,7 +17,8 @@ import { SHARED_DEVICE_TOKEN } from './device-contract.env';
  *   6 — qurilma kontrakti holatlari (401/403/201/422, OTA);
  *   7 — modul nomeri: har tumanda alohida, avtomatik;
  *   8 — modullar ro'yxatini Excel'ga yuklab olish;
- *   9 — «Xona harorati»: xona modulini binodagi xonaga biriktirish.
+ *   9 — «Xona harorati»: xona modulini binodagi xonaga biriktirish;
+ *  10 — shaxsiy va umumiy token baravariga, qurilmada umumiyni yopish.
  *
  * ⚠️ supertest `127.0.0.1` dan ulanadi — ya'ni nginx rolida. `TRUST_PROXY=
  * loopback` bilan `X-Forwarded-For` ning ENG O'NG qiymati — nginx aniqlagan
@@ -1931,6 +1932,176 @@ describe('Qurilma kontrakti — 2026-11-23 tekshiruvi (e2e)', () => {
       expect((await list({}, viewer)).rows.length).toBeGreaterThan(0);
       await bind(own.module!.id, body, viewer).expect(403);
       await http.get('/api/v1/rooms').expect(401);
+    });
+  });
+
+  // ═══════════════════ 10. SHAXSIY + UMUMIY TOKEN BIRGA ═══════════════════
+
+  /*
+   * Ko'chish: dalada umumiy token bilan ishlayotgan plata uzilmasdan shaxsiy
+   * kalitga o'tadi, keyin unda umumiy token yopiladi. Qurilma shartnomasi
+   * (yo'l, sarlavhalar, tana, javob) O'ZGARMAYDI — faqat qaysi token qabul
+   * qilinishi.
+   */
+  describe('10 — shaxsiy va umumiy token BARAVARIGA', () => {
+    const M_ID = 'esp32-c0ffee001001';
+    const N_ID = 'esp32-c0ffee001002';
+    let mUuid: string;
+    let mKey: string;
+    let nUuid: string;
+
+    const body = (id: string) => ({
+      device_id: id,
+      district: 'asaka',
+      object_type: 'school',
+      institution_name: '5-maktab',
+      inlet_temperature_c: 45,
+      outlet_temperature_c: 60,
+    });
+    const send = (id: string, token: string) =>
+      telemetry(body(id), {
+        ...deviceHeaders(id, token, 'kotyol'),
+        'X-Firmware-Version': '2.1.0',
+      });
+    const otaCheck = (id: string, token: string) =>
+      http
+        .get(OTA)
+        .query({ a: 'check', device_id: id, version: '2.1.0' })
+        .set('X-Forwarded-For', '192.0.2.70')
+        .set(deviceHeaders(id, token));
+    const setShared = (uuid: string, allow: boolean, token = adminToken) =>
+      http
+        .post(`/api/v1/devices/${uuid}/shared-token`)
+        .set({ Authorization: `Bearer ${token}` })
+        .send({ allow });
+
+    beforeAll(async () => {
+      // Kalitsiz yaratilgan qurilma: shaxsiy kalit generatsiya qilinadi VA
+      // umumiy token ham ochiq (`allowSharedToken`) — dalada eski plata.
+      const created = await http
+        .post('/api/v1/devices')
+        .set(auth())
+        .send({ deviceId: M_ID, deviceType: 'kotyol' })
+        .expect(201);
+      mUuid = created.body.data.device.id;
+      mKey = created.body.data.apiKey;
+      expect(created.body.data.device.allowSharedToken).toBe(true);
+
+      const never = await http
+        .post('/api/v1/devices')
+        .set(auth())
+        .send({ deviceId: N_ID, deviceType: 'kotyol' })
+        .expect(201);
+      nUuid = never.body.data.device.id;
+    });
+
+    it('ikkala token ham qabul qilinadi, javob shakli bir xil', async () => {
+      const shared = await send(M_ID, SHARED_DEVICE_TOKEN).expect(201);
+      expect((await getDevice(mUuid)).tokenKind).toBe('shared');
+      const personal = await send(M_ID, mKey).expect(201);
+      expect((await getDevice(mUuid)).tokenKind).toBe('personal');
+      expect(Object.keys(personal.body as object).sort()).toEqual(
+        Object.keys(shared.body as object).sort(),
+      );
+      expect(personal.body).toMatchObject({ ok: true, probe: 'both' });
+
+      // OTA tekshiruvi ham — ikkala token bilan, AYNI javob.
+      const a = await otaCheck(M_ID, SHARED_DEVICE_TOKEN).expect(200);
+      const b = await otaCheck(M_ID, mKey).expect(200);
+      expect(b.text).toBe(a.text);
+    });
+
+    it('UMUMIY token bilan ulanayotgan qurilmada yopish — 409, qurilma uzilmaydi', async () => {
+      await send(M_ID, SHARED_DEVICE_TOKEN).expect(201);
+      const res = await setShared(mUuid, false).expect(409);
+      expect(res.body.error.message).toContain('UMUMIY token bilan ulanmoqda');
+      expect((await getDevice(mUuid)).allowSharedToken).toBe(true);
+      await send(M_ID, SHARED_DEVICE_TOKEN).expect(201);
+    });
+
+    it('hali ulanmagan qurilmada yopish — 409', async () => {
+      await setShared(nUuid, false).expect(409);
+      expect((await getDevice(nUuid)).allowSharedToken).toBe(true);
+    });
+
+    it('tokenKind / sharedTokenOpen filtri — kimga kalit yozish qolganini ko‘rsatadi', async () => {
+      const ids = async (query: Record<string, string>) =>
+        (
+          (
+            await http
+              .get('/api/v1/devices')
+              .query({ limit: 100, search: 'c0ffee0010', ...query })
+              .set(auth())
+              .expect(200)
+          ).body.data as Array<{ deviceId: string }>
+        ).map((row) => row.deviceId);
+
+      expect(await ids({ tokenKind: 'shared' })).toEqual([M_ID]);
+      expect(await ids({ tokenKind: 'none' })).toEqual([N_ID]);
+      expect(await ids({ tokenKind: 'personal' })).toEqual([]);
+      expect((await ids({ sharedTokenOpen: 'true' })).sort()).toEqual(
+        [M_ID, N_ID].sort(),
+      );
+      await http
+        .get('/api/v1/devices')
+        .query({ tokenKind: 'boshqa' })
+        .set(auth())
+        .expect(400);
+    });
+
+    it('shaxsiy kalit bilan ulangach yopiladi: umumiy — 401, shaxsiy — 201 (telemetriya ham, OTA ham)', async () => {
+      await send(M_ID, mKey).expect(201);
+      const res = await setShared(mUuid, false).expect(200);
+      expect(res.body.data).toMatchObject({
+        allowSharedToken: false,
+        tokenKind: 'personal',
+      });
+
+      await send(M_ID, SHARED_DEVICE_TOKEN).expect(401);
+      await otaCheck(M_ID, SHARED_DEVICE_TOKEN).expect(401);
+      await send(M_ID, mKey).expect(201);
+      await otaCheck(M_ID, mKey).expect(200);
+
+      // Takroriy bosish — hech narsa o'zgarmaydi, xato ham yo'q.
+      await setShared(mUuid, false).expect(200);
+    });
+
+    it('qayta ochish — umumiy token yana ishlaydi (qaytariladigan qaror)', async () => {
+      await setShared(mUuid, true).expect(200);
+      await send(M_ID, SHARED_DEVICE_TOKEN).expect(201);
+      await send(M_ID, mKey).expect(201);
+    });
+
+    it('ruxsat: tuman mas‘uli — 403, tokensiz — 401, noto‘g‘ri tana — 400', async () => {
+      const password = 'Shared-Token-2026!';
+      await http
+        .post('/api/v1/users')
+        .set(auth())
+        .send({
+          login: 'token.masul',
+          password,
+          fullName: 'token.masul',
+          role: 'operator',
+          districtId: districts.asaka.id,
+        })
+        .expect(201);
+      const operator = (
+        await http
+          .post('/api/v1/auth/login')
+          .send({ login: 'token.masul', password })
+          .expect(200)
+      ).body.data.accessToken as string;
+
+      await setShared(mUuid, false, operator).expect(403);
+      await http
+        .post(`/api/v1/devices/${mUuid}/shared-token`)
+        .send({ allow: false })
+        .expect(401);
+      await http
+        .post(`/api/v1/devices/${mUuid}/shared-token`)
+        .set(auth())
+        .send({ allow: 'false' })
+        .expect(400);
     });
   });
 });
