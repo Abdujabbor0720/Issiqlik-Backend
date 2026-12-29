@@ -381,3 +381,8 @@ og'irlik (bo'sh — hammasi), daraja, shart (`not_acknowledged` /
 kritik — 15 daqiqada qabul qilinmasa / 2 soatda hal qilinmasa viloyatga;
 qolganlari — 30 daqiqa / 4 soat.
 
+## 10. Sozlar boti va admin API
+
+Qurilma pasportini (muassasa, manzil, mas'ul va h.k.) Telegram'dan tahrirlaydigan
+ALOHIDA bot va `/api/admin/*`. XAVF botiga (`TELEGRAM_BOT_TOKEN`) aloqasi yo'q.
+Sozlash, qoidalar va joylash tartibi: [docs/SOZLAR-BOT.md](docs/SOZLAR-BOT.md).
