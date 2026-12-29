@@ -222,6 +222,14 @@ export const validationSchema = Joi.object({
     .allow('')
     .uri({ scheme: ['http', 'https'] })
     .default(''),
+
+  /*
+   * ⚠️⚠️ SOZLAR BOTI VA ADMIN API — bu yerda ATAYLAB tekshirilmaydi: xato
+   * qiymat butun serverni (va 90+ qurilmani) to'xtatmasligi kerak. Qoida va
+   * jurnalga yoziladigan sabab — `registry-bot.config.ts`.
+   */
+  SOZLAR_BOT_TOKEN: Joi.string().allow('').default(''),
+  ADMIN_API_KEY: Joi.string().allow('').default(''),
 })
   // ⚠️ Chegaralar tartibi TEKSHIRILADI: `faol < o'rta` bo'lib qolsa, hamma
   // kotyol bir vaqtning o'zida ikki holatga tushardi va dashboard'dagi

@@ -151,6 +151,17 @@ export interface AppConfig {
      */
     panelUrl: string;
   };
+
+  /**
+   * SOZLAR BOTI — qurilma pasportini tahrirlash (XAVF botidan ALOHIDA bot).
+   * Tekshiruv: `registry-bot.config.ts` (xato bo'lsa faqat shu bot o'chadi).
+   */
+  registryBot: {
+    token: string;
+  };
+
+  /** `/api/admin/*` kaliti (`X-Admin-Key`). Bo'sh — API yopiq. */
+  adminApi: { key: string };
 }
 
 export default (): AppConfig => ({
@@ -262,4 +273,10 @@ export default (): AppConfig => ({
       ''
     ).replace(/\/+$/, ''),
   },
+
+  registryBot: {
+    token: (process.env.SOZLAR_BOT_TOKEN ?? '').trim(),
+  },
+
+  adminApi: { key: (process.env.ADMIN_API_KEY ?? '').trim() },
 });

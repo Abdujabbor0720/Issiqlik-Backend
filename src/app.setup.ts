@@ -85,6 +85,9 @@ export function configureApp(
       { path: 'ota/index.php', method: RequestMethod.GET },
       // ⚠️ `?a=report` — POST, AYNI yo'lda.
       { path: 'ota/index.php', method: RequestMethod.POST },
+
+      // Reyestr admin API'si (`X-Admin-Key`) — qurilma yo'llariga aloqasi yo'q.
+      { path: 'api/admin/*path', method: RequestMethod.ALL },
     ],
   });
 
