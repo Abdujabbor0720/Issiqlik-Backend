@@ -17,6 +17,7 @@ import { DeviceIpThrottlerGuard } from './device-ip-throttler.guard';
 import { DeviceRateLimiter } from './device-rate-limiter.service';
 import { DeviceKeyService } from './device-key.service';
 import { DevicesController } from './devices.controller';
+import { DevicePassportService } from './device-passport.service';
 import { DevicesExportService } from './devices-export.service';
 import { DevicesService } from './devices.service';
 import { PendingDevicesService } from './pending-devices.service';
@@ -51,6 +52,7 @@ import { PendingDevicesService } from './pending-devices.service';
     DeviceKeyService,
     DeviceAuthService,
     PendingDevicesService,
+    DevicePassportService,
     /*
      * ⚠️ Sanoqchi XOTIRADA — YAGONA nusxa (singleton) bo'lishi shart:
      * telemetriya va OTA kontrollerlari AYNI chelakdan foydalanadi.
@@ -65,6 +67,7 @@ import { PendingDevicesService } from './pending-devices.service';
     DeviceKeyService,
     DeviceAuthService,
     PendingDevicesService,
+    DevicePassportService,
     DeviceRateLimiter,
     DeviceIpThrottlerGuard,
   ],

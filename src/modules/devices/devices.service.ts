@@ -18,6 +18,7 @@ import { PERMISSIONS } from '../../common/constants/permissions';
 import { PaginatedResult } from '../../common/dto/pagination.dto';
 import { Boiler } from '../../database/entities/boiler.entity';
 import { Organization } from '../../database/entities/catalog.entities';
+import { DevicePassport } from '../../database/entities/device-passport.entity';
 import { Device } from '../../database/entities/device.entity';
 import { OtaEvent } from '../../database/entities/firmware.entities';
 import { PendingDevice } from '../../database/entities/pending-device.entity';
@@ -34,10 +35,15 @@ import {
   decideSharedTokenChange,
   SHARED_TOKEN_REJECT_MESSAGE,
 } from '../../helpers/shared-token.helper';
+import { maskPhone } from '../../helpers/incident-rules.helper';
 import { assertDistrictAccess } from '../../helpers/scope.helper';
 import { AuditService } from '../audit/audit.service';
 import { DistrictDirectoryService } from '../geo/district-directory.service';
 import { ObjectTypeDirectoryService } from '../geo/object-type-directory.service';
+import {
+  DevicePassportService,
+  type PassportView,
+} from './device-passport.service';
 import {
   DEVICE_API_KEY_MESSAGE,
   DeviceKeyService,
@@ -81,6 +87,13 @@ export interface DeviceRow {
   deviceId: string;
   name: string | null;
   deviceType: DeviceType;
+  /**
+   * QO'LDA belgilangan tur (sozlar boti). `null` — belgilanmagan. Ekranda shu
+   * ustun turadi; OTA esa har doim `deviceType` (plata aytgan) bilan ishlaydi.
+   */
+  manualDeviceType: DeviceType | null;
+  /** Pasportida qo'lda kiritilgan ma'lumot bormi. */
+  hasPassport: boolean;
   isActive: boolean;
   firmwareVersion: string | null;
   lastSeenAt: Date | null;
@@ -165,7 +178,10 @@ export interface DeviceRow {
   updatedAt: Date;
 }
 
-type DeviceWithJoins = Device & { lastOtaEvent?: OtaEvent | null };
+type DeviceWithJoins = Device & {
+  lastOtaEvent?: OtaEvent | null;
+  passport?: Pick<DevicePassport, 'deviceId' | 'deviceKind'> | null;
+};
 
 type CatalogEntry = Pick<
   Organization,
@@ -193,6 +209,7 @@ export class DevicesService {
     private readonly config: ConfigService,
     private readonly districts: DistrictDirectoryService,
     private readonly objectTypes: ObjectTypeDirectoryService,
+    private readonly passports: DevicePassportService,
   ) {}
 
   // ═══════════════════════ O'QISH ═══════════════════════
@@ -275,9 +292,11 @@ export class DevicesService {
       );
     }
     if (query.deviceType) {
-      qb.andWhere('device.device_type = :deviceType', {
-        deviceType: query.deviceType,
-      });
+      // ⚠️ Ekrandagi tur bilan AYNI: qo'lda belgilangani bo'lsa — o'sha.
+      qb.andWhere(
+        'COALESCE(passport.device_kind, device.device_type) = :deviceType',
+        { deviceType: query.deviceType },
+      );
     }
     const status = query.status ?? (query.offline ? 'offline' : undefined);
     if (status === 'online') {
@@ -602,7 +621,26 @@ export class DevicesService {
       before,
       after,
     });
+    if (after.boilerId && after.boilerId !== before.boilerId) {
+      await this.passports.fillBoilerGaps(id);
+    }
     return this.getRow(id, actor);
+  }
+
+  /**
+   * QURILMA PASPORTI — bot orqali kiritilgani bo'lsa o'sha, bo'lmasa plata
+   * aytgani (`reported`). Tuman chegarasi ro'yxat bilan AYNI.
+   *
+   * ⚠️ Mas'ul telefoni — shaxsiy ma'lumot: `responsibles.contacts` ruxsati
+   * bo'lmaganga niqoblanadi (javobgarlar reyestri bilan bir xil qoida).
+   */
+  async getPassport(id: string, user: AuthUser): Promise<PassportView> {
+    const device = await this.findOneVisible(id, user);
+    const view = await this.passports.view(device.deviceId);
+    if (!user.permissions.includes(PERMISSIONS.RESPONSIBLES_CONTACTS)) {
+      view.values.responsible_phone = maskPhone(view.values.responsible_phone);
+    }
+    return view;
   }
 
   /**
@@ -1108,6 +1146,12 @@ export class DevicesService {
         'deviceOrganization.objectTypeId',
       ])
       .leftJoinAndMapOne(
+        'device.passport',
+        DevicePassport,
+        'passport',
+        'passport.device_id = device.id',
+      )
+      .leftJoinAndMapOne(
         'device.lastOtaEvent',
         OtaEvent,
         'lastOta',
@@ -1378,6 +1422,8 @@ export class DevicesService {
       deviceId: device.deviceId,
       name: device.name,
       deviceType: device.deviceType,
+      manualDeviceType: device.passport?.deviceKind ?? null,
+      hasPassport: Boolean(device.passport),
       isActive: device.isActive,
       firmwareVersion: device.firmwareVersion,
       lastSeenAt: device.lastSeenAt,

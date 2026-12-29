@@ -133,7 +133,7 @@ export class DevicesExportService {
           ),
           deviceId: device.deviceId,
           name: device.name ?? EMPTY,
-          type: DEVICE_TYPE_LABEL[device.deviceType],
+          type: DEVICE_TYPE_LABEL[device.manualDeviceType ?? device.deviceType],
           objectType: located(
             location.objectType?.name,
             suggestion?.objectType?.name,

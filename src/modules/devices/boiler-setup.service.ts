@@ -20,6 +20,7 @@ import { Device } from '../../database/entities/device.entity';
 import { isUniqueViolation } from '../../helpers/db-errors.helper';
 import { AuditService } from '../audit/audit.service';
 import { BoilersService } from '../boilers/boilers.service';
+import { DevicePassportService } from './device-passport.service';
 import { DevicesService } from './devices.service';
 import { BoilerSetupDto, SetupDeviceMode } from './dto/boiler-setup.dto';
 import { PendingDevicesService } from './pending-devices.service';
@@ -65,6 +66,7 @@ export class BoilerSetupService {
     private readonly audit: AuditService,
     private readonly districts: DistrictDirectoryService,
     private readonly objectTypeDirectory: ObjectTypeDirectoryService,
+    private readonly passports: DevicePassportService,
   ) {}
 
   async setup(
@@ -256,6 +258,7 @@ export class BoilerSetupService {
     }
 
     // ───────── Tranzaksiyadan keyin ─────────
+    if (existing) await this.passports.fillBoilerGaps(existing.id);
     await this.writeAudit(
       actor,
       dto,

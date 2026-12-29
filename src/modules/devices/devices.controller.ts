@@ -144,6 +144,15 @@ export class DevicesController {
     return this.service.getRow(params.id, user);
   }
 
+  @Get(':id/passport')
+  @RequirePermissions(PERMISSIONS.DEVICES_VIEW)
+  @ApiOperation({
+    summary: 'Qurilma pasporti (sozlar boti orqali kiritilgan ma‘lumot)',
+  })
+  passport(@Param() params: IdParamDto, @CurrentUser() user: AuthUser) {
+    return this.service.getPassport(params.id, user);
+  }
+
   @Post()
   @RequirePermissions(PERMISSIONS.DEVICES_CREATE)
   @ApiOperation({
