@@ -10,6 +10,7 @@ import {
   ObjectType,
   Organization,
 } from './catalog.entities';
+import { DevicePassport } from './device-passport.entity';
 import { Device } from './device.entity';
 import { District } from './district.entity';
 import {
@@ -26,6 +27,11 @@ import {
 } from './incident.entities';
 import { MonitoringHoliday, MonitoringSchedule } from './monitoring.entities';
 import { PendingDevice } from './pending-device.entity';
+import {
+  RegistryBotSetting,
+  RegistryBotUser,
+} from './registry-bot-access.entities';
+import { RegistryBotSession } from './registry-bot-session.entity';
 import { RefreshToken } from './refresh-token.entity';
 import { Region } from './region.entity';
 import {
@@ -98,6 +104,10 @@ export const ENTITIES = [
   TelegramOutbox,
   // ⚠️ Qo'lda boshqariladigan kotyollar — `Boiler` va `Device` dan KEYIN (ikkalasiga `FK`).
   BoilerSimulation,
+  DevicePassport,
+  RegistryBotSession,
+  RegistryBotSetting,
+  RegistryBotUser,
 ];
 
 export {
@@ -108,6 +118,7 @@ export {
   BoilerBrand,
   BoilerSimulation,
   Device,
+  DevicePassport,
   District,
   EscalationRule,
   Firm,
@@ -125,6 +136,9 @@ export {
   PendingDevice,
   Organization,
   RefreshToken,
+  RegistryBotSession,
+  RegistryBotSetting,
+  RegistryBotUser,
   Region,
   ResponsibleAssignment,
   ResponsiblePerson,
