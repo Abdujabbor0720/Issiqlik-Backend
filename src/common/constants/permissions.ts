@@ -120,6 +120,14 @@ export const PERMISSIONS = {
    * tumanidagi sovuq kotyolni «faol» qilib qo'ya olardi.
    */
   SIMULATION_MANAGE: 'simulation.manage',
+
+  /*
+   * SOZLAR BOTI — kirish kodi va ruxsat etilganlar.
+   *
+   * ⚠️⚠️ FAQAT BOSH ADMINISTRATOR (hech bir rolga qo'lda berilmaydi):
+   * kodni KO'RISH ham shu ruxsat bilan.
+   */
+  REGISTRY_BOT_MANAGE: 'registry_bot.manage',
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];

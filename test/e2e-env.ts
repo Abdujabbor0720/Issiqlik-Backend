@@ -35,3 +35,6 @@ process.env.THROTTLE_LIMIT = '10000';
 process.env.TELEGRAM_BOT_TOKEN = '';
 process.env.TELEGRAM_API_URL = '';
 process.env.TELEGRAM_PANEL_URL = '';
+/* ⚠️ Sozlar boti va admin API ham AYNI sabab bilan — test o'zi yoqadi. */
+process.env.SOZLAR_BOT_TOKEN = '';
+process.env.ADMIN_API_KEY = '';

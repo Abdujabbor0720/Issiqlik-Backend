@@ -14,6 +14,7 @@ import configuration from './config/configuration';
 import { validationSchema } from './config/validation.schema';
 import { BootstrapModule } from './database/bootstrap/bootstrap.module';
 import { ENTITIES } from './database/entities/entity-list';
+import { AdminApiModule } from './modules/admin-api/admin-api.module';
 import { AlertsModule } from './modules/alerts/alerts.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { StorageModule } from './modules/storage/storage.module';
@@ -29,6 +30,7 @@ import { IncidentsModule } from './modules/incidents/incidents.module';
 import { JobsModule } from './modules/jobs/jobs.module';
 import { MonitoringModule } from './modules/monitoring/monitoring.module';
 import { RealtimeModule } from './modules/realtime/realtime.module';
+import { RegistryBotModule } from './modules/registry-bot/registry-bot.module';
 import { ResponsiblesModule } from './modules/responsibles/responsibles.module';
 import { RoomsModule } from './modules/rooms/rooms.module';
 import { SettingsModule } from './modules/settings/settings.module';
@@ -136,6 +138,12 @@ import { UsersModule } from './modules/users/users.module';
      * `TELEGRAM_BOT_TOKEN` bo'sh bo'lsa butunlay jim.
      */
     TelegramModule,
+    /*
+     * ⚠️ Reyestr (qurilma pasporti): `/api/admin/*` va ALOHIDA sozlar boti
+     * (`SOZLAR_BOT_TOKEN`). XAVF botiga, telemetriya va OTA'ga tegmaydi.
+     */
+    AdminApiModule,
+    RegistryBotModule,
     JobsModule,
     /*
      * ⚠️ Qo'lda boshqarish (sun'iy platalar) — faqat bosh administrator.
